@@ -434,7 +434,7 @@ static int VmSessEncode(ph7_vm *pVm,SyBlob *pOut,const char *zWho)
 	 * while each VALUE is looked up by its key in the live $_SESSION, so a
 	 * variable that code unset (or a whole array it replaced) is not written. */
 	pMap->iRef++;
-	pNode = pMap->pFirst;
+	pNode = PH7_HashmapFirst(pMap);
 	/* one back-reference numbering across every variable, as php's var_hash */
 	PH7_VmSerShareBegin(pVm);
 	for( n = 0 ; n < pMap->nEntry && pNode ; n++, pNode = pNode->pPrev ){
@@ -527,7 +527,7 @@ static void VmSessNormalizeVars(ph7_vm *pVm,const char *zWho)
 		return;
 	}
 	pMap = (ph7_hashmap *)pSess->x.pOther;
-	pNode = pMap->pFirst;
+	pNode = PH7_HashmapFirst(pMap);
 	for( n = 0 ; n < pMap->nEntry && pNode ; n++, pNode = pNode->pPrev ){
 		char zMsg[128];
 		if( pNode->iType != HASHMAP_INT_NODE ){
@@ -957,7 +957,7 @@ static sxi64 VmSessGcFiles(ph7_vm *pVm,sxi64 iMaxLife)
 		return 0;
 	}
 	pMap = (ph7_hashmap *)sList.x.pOther;
-	pNode = pMap->pFirst;
+	pNode = PH7_HashmapFirst(pMap);
 	for( n = 0 ; n < pMap->nEntry && pNode ; n++, pNode = pNode->pPrev ){
 		ph7_value *pName = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pNode->nValIdx);
 		SyBlob sPath;

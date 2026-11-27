@@ -1565,7 +1565,7 @@ static int vm_builtin_InvalidUrlException_construct(ph7_context *pCtx,int nArg,p
 		ph7_class *pVerr = PH7_VmExtractClass(pCtx->pVm,URL_VERR_CLASS,sizeof(URL_VERR_CLASS)-1,FALSE,0);
 		sxi64 iExpect = 0;
 		int bOk = (apArg[1]->iFlags & MEMOBJ_HASHMAP) != 0;
-		for( pNode = bOk ? pMap->pFirst : 0 ; pNode && bOk ; pNode = pNode->pPrev ){
+		for( pNode = bOk ? PH7_HashmapFirst(pMap) : 0 ; pNode && bOk ; pNode = pNode->pPrev ){
 			ph7_value *pVal = HashmapExtractNodeValue(pNode);
 			if( pNode->iType != HASHMAP_INT_NODE || pNode->xKey.iKey != iExpect++
 			 || pVal == 0 || (pVal->iFlags & MEMOBJ_OBJ) == 0

@@ -379,7 +379,7 @@ static void VmSerializeNodeKey(SyBlob *pOut, ph7_hashmap_node *pNode)
  */
 static void VmSerializeMapEntries(ph7_hashmap *pMap, serialize_data *pData)
 {
-	ph7_hashmap_node *pEntry = pMap->pFirst;
+	ph7_hashmap_node *pEntry = PH7_HashmapFirst(pMap);
 	sxu32 n = pMap->nEntry;
 	while( n > 0 && pEntry ){
 		ph7_value *pVal;

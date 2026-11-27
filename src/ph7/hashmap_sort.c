@@ -19,7 +19,7 @@
  * exactly as it was at the call, and a write the comparator makes to it is
  * discarded when the sorted copy is installed. PHL used to thread the order
  * through the nodes' own pPrev/pNext links, which are the map's ONLY list:
- * while the sort ran, `pMap->pFirst` led into half-merged runs, so a comparator
+ * while the sort ran, `pMap->pHead` led into half-merged runs, so a comparator
  * that so much as printed the array walked freed-looking garbage and the
  * interpreter died -- `usort($a, function($x,$y) use (&$a){ ... $a ... })` is a
  * segmentation fault, not a wrong answer.
@@ -304,7 +304,7 @@ PH7_PRIVATE sxi32 HashmapNodeSort(ph7_hashmap *pMap,ProcNodeCmp xCmp,void *pCmpD
 	sxu32 n,i;
 	n = pMap->nEntry;
 	if( n < 2 ){
-		pMap->pCur = pMap->pFirst;
+		pMap->pCur = PH7_HashmapFirst(pMap);
 		return SXRET_OK;
 	}
 	aEnt = (HashmapSortEnt *)SyMemBackendAlloc(&pMap->pVm->sAllocator,n * sizeof(HashmapSortEnt));
@@ -314,7 +314,7 @@ PH7_PRIVATE sxi32 HashmapNodeSort(ph7_hashmap *pMap,ProcNodeCmp xCmp,void *pCmpD
 	/* Collect the nodes in iteration order (pPrev is the FORWARD link here),
 	 * stamping each with its position: that stamp IS the sort's stability. */
 	i = 0;
-	for( pEntry = pMap->pFirst ; pEntry && i < n ; pEntry = pEntry->pPrev ){
+	for( pEntry = PH7_HashmapFirst(pMap) ; pEntry && i < n ; pEntry = pEntry->pPrev ){
 		aEnt[i].pNode = pEntry;
 		aEnt[i].nOrd = i;
 		i++;
@@ -324,7 +324,7 @@ PH7_PRIVATE sxi32 HashmapNodeSort(ph7_hashmap *pMap,ProcNodeCmp xCmp,void *pCmpD
 		/* An empty or single-node list has no order to decide, and the relink
 		 * below indexes the vector unconditionally. */
 		SyMemBackendFree(&pMap->pVm->sAllocator,(void *)aEnt);
-		pMap->pCur = pMap->pFirst;
+		pMap->pCur = PH7_HashmapFirst(pMap);
 		return SXRET_OK;
 	}
 	sCtx.xCmp = xCmp;
@@ -337,10 +337,10 @@ PH7_PRIVATE sxi32 HashmapNodeSort(ph7_hashmap *pMap,ProcNodeCmp xCmp,void *pCmpD
 		aEnt[i].pNode->pPrev = ( i + 1 < n ) ? aEnt[i+1].pNode : 0;
 		aEnt[i].pNode->pNext = ( i > 0 ) ? aEnt[i-1].pNode : 0;
 	}
-	pMap->pFirst = aEnt[0].pNode;
-	pMap->pLast = aEnt[n-1].pNode;
+	pMap->pHead = aEnt[0].pNode;
+	pMap->pTail = aEnt[n-1].pNode;
 	/* php's sorts rewind the array's internal pointer */
-	pMap->pCur = pMap->pFirst;
+	pMap->pCur = PH7_HashmapFirst(pMap);
 	SyMemBackendFree(&pMap->pVm->sAllocator,(void *)aEnt);
 	return SXRET_OK;
 }
@@ -940,7 +940,7 @@ PH7_PRIVATE sxi32 PH7_HashmapShuffle(ph7_hashmap *pMap)
 		return SXRET_OK;
 	}
 	SySetInit(&aNode,&pMap->pVm->sAllocator,sizeof(ph7_hashmap_node *));
-	for( pNode = pMap->pFirst ; pNode ; pNode = pNode->pPrev ){
+	for( pNode = PH7_HashmapFirst(pMap) ; pNode ; pNode = pNode->pPrev ){
 		if( SySetPut(&aNode,(const void *)&pNode) != SXRET_OK ){
 			SySetRelease(&aNode);
 			return SXERR_MEM;
@@ -963,9 +963,9 @@ PH7_PRIVATE sxi32 PH7_HashmapShuffle(ph7_hashmap *pMap)
 		apNode[n]->pPrev = (n + 1 < SySetUsed(&aNode)) ? apNode[n+1] : 0;
 		apNode[n]->pNext = (n > 0) ? apNode[n-1] : 0;
 	}
-	pMap->pFirst = apNode[0];
-	pMap->pLast = apNode[SySetUsed(&aNode) - 1];
-	pMap->pCur = pMap->pFirst;
+	pMap->pHead = apNode[0];
+	pMap->pTail = apNode[SySetUsed(&aNode) - 1];
+	pMap->pCur = PH7_HashmapFirst(pMap);
 	SySetRelease(&aNode);
 	return SXRET_OK;
 }
@@ -981,15 +981,15 @@ PH7_PRIVATE void HashmapSortRehash(ph7_hashmap *pMap)
 	 * it themselves, but a ONE-element array is reindexed without being reordered
 	 * — and `$a = ['x'=>1]; next($a); sort($a);` then left current() past the end,
 	 * answering false where php answers the element. */
-	pMap->pCur = pMap->pFirst;
+	pMap->pCur = PH7_HashmapFirst(pMap);
 	/* Rehash all entries */
-	pLast = p = pMap->pFirst;
+	pLast = p = PH7_HashmapFirst(pMap);
 	pMap->iNextIdx = 0;
 	pMap->bIntKeySeen = 0; /* Reset the automatic index */
 	i = 0;
 	for( ;; ){
 		if( i >= pMap->nEntry ){
-			pMap->pLast = pLast;
+			pMap->pTail = pLast;
 			break;
 		}
 		if( p->iType == HASHMAP_BLOB_NODE ){
@@ -1185,8 +1185,8 @@ PH7_PRIVATE int ph7_hashmap_natsort(ph7_context *pCtx,int nArg,ph7_value **apArg
 		sxi32 iCmpFlags = bFold ? (6|8) : 6;
 		pCtx->pVm->iCmpCallbackExc = 0;
 		HashmapSortDrive(pCtx->pVm,apArg[0],pMap,HashmapCmpCallback1,SX_INT_TO_PTR(iCmpFlags));
-		while(pMap->pLast->pPrev){
-			pMap->pLast = pMap->pLast->pPrev;
+		while(PH7_HashmapLast(pMap)->pPrev){
+			pMap->pTail = PH7_HashmapLast(pMap)->pPrev;
 		}
 	}
 	{
@@ -1777,7 +1777,7 @@ PH7_PRIVATE int ph7_hashmap_multisort(ph7_context *pCtx,int nArg,ph7_value **apA
 	if( nRow > 0 ){
 		/* Collect each column's nodes in original order. */
 		for( i = 0 ; i < nCol ; i++ ){
-			ph7_hashmap_node *pNode = aCol[i].pMap->pFirst;
+			ph7_hashmap_node *pNode = PH7_HashmapFirst(aCol[i].pMap);
 			sxu32 r;
 			aCol[i].apNode = (ph7_hashmap_node **)ph7_context_alloc_chunk(pCtx,
 				(unsigned int)(sizeof(ph7_hashmap_node *) * nRow),FALSE,TRUE);

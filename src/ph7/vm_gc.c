@@ -459,7 +459,7 @@ static void VmGcWalkChildren(VmGcCtx *pCtx,void *pCont,int bMap,ProcGcVisit xVis
 	void *pChild;
 	if( bMap ){
 		ph7_hashmap *pMap = (ph7_hashmap *)pCont;
-		ph7_hashmap_node *pNode = pMap->pFirst;
+		ph7_hashmap_node *pNode = PH7_HashmapFirst(pMap);
 		sxu32 n = pMap->nEntry;
 		while( n > 0 && pNode ){
 			ph7_hashmap_node *pNext = pNode->pPrev; /* reverse link -- insertion order */

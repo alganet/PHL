@@ -2343,21 +2343,21 @@ static int VmGlobalsNamed(ph7_vm *pVm,sxu32 iJit)
  * neighbour. */
 static void VmGlobalsMoveFirst(ph7_hashmap *pMap,ph7_hashmap_node *pNode)
 {
-	if( pMap->pFirst == pNode ){
+	if( PH7_HashmapFirst(pMap) == pNode ){
 		return;
 	}
 	if( pNode->pPrev ){
 		pNode->pPrev->pNext = pNode->pNext;
 	}else{
-		pMap->pLast = pNode->pNext;
+		pMap->pTail = pNode->pNext;
 	}
 	if( pNode->pNext ){
 		pNode->pNext->pPrev = pNode->pPrev;
 	}
 	pNode->pNext = 0;
-	pNode->pPrev = pMap->pFirst;
-	pMap->pFirst->pNext = pNode;
-	pMap->pFirst = pNode;
+	pNode->pPrev = PH7_HashmapFirst(pMap);
+	PH7_HashmapFirst(pMap)->pNext = pNode;
+	pMap->pHead = pNode;
 }
 PH7_PRIVATE void PH7_VmArrangeGlobals(ph7_vm *pVm)
 {
@@ -2406,7 +2406,7 @@ PH7_PRIVATE void PH7_VmArrangeGlobals(ph7_vm *pVm)
 		while( nHead > 0 ){
 			VmGlobalsMoveFirst(pMap,apHead[--nHead]);
 		}
-		pMap->pCur = pMap->pFirst;
+		pMap->pCur = PH7_HashmapFirst(pMap);
 		pVm->nGlobalsHead = pMap->nEntry;
 		return;
 	}
@@ -2447,7 +2447,7 @@ PH7_PRIVATE void PH7_VmArrangeGlobals(ph7_vm *pVm)
 	while( nHead > 0 ){
 		VmGlobalsMoveFirst(pMap,apHead[--nHead]);
 	}
-	pMap->pCur = pMap->pFirst;
+	pMap->pCur = PH7_HashmapFirst(pMap);
 	/* Everything the table holds now came before the script's first statement. */
 	pVm->nGlobalsHead = pMap->nEntry;
 }
@@ -6922,7 +6922,7 @@ static sxu32 VmGlobalsNodeRank(ph7_vm *pVm,ph7_hashmap_node *pNode)
  */
 static void VmGlobalsPlaceCv(ph7_vm *pVm,ph7_hashmap *pMap,ph7_hashmap_node *pNode)
 {
-	ph7_hashmap_node *pAt = pMap->pFirst;
+	ph7_hashmap_node *pAt = PH7_HashmapFirst(pMap);
 	sxu32 nRank = VmGlobalsNodeRank(pVm,pNode),n;
 	if( nRank == 0 ){
 		return;
@@ -6943,12 +6943,12 @@ static void VmGlobalsPlaceCv(ph7_vm *pVm,ph7_hashmap *pMap,ph7_hashmap_node *pNo
 	if( pNode->pPrev ){
 		pNode->pPrev->pNext = pNode->pNext;
 	}else{
-		pMap->pLast = pNode->pNext;
+		pMap->pTail = pNode->pNext;
 	}
 	if( pNode->pNext ){
 		pNode->pNext->pPrev = pNode->pPrev;
 	}else{
-		pMap->pFirst = pNode->pPrev;
+		pMap->pHead = pNode->pPrev;
 	}
 	/* ...and put it on pAt's older side. */
 	pNode->pPrev = pAt;
@@ -6956,7 +6956,7 @@ static void VmGlobalsPlaceCv(ph7_vm *pVm,ph7_hashmap *pMap,ph7_hashmap_node *pNo
 	if( pAt->pNext ){
 		pAt->pNext->pPrev = pNode;
 	}else{
-		pMap->pFirst = pNode;
+		pMap->pHead = pNode;
 	}
 	pAt->pNext = pNode;
 }
@@ -6976,8 +6976,8 @@ PH7_PRIVATE sxi32 VmHashmapRefInsert(
 	rc = PH7_HashmapInsertByRef(&(*pMap),&sKey,nRefIdx);
 	PH7_MemObjRelease(&sKey);
 	if( rc == SXRET_OK && pMap == pMap->pVm->pGlobal && pMap->pVm->bGlobalsArranged
-	 && pMap->nEntry > nEntry && pMap->pLast ){
-		VmGlobalsPlaceCv(pMap->pVm,pMap,pMap->pLast);
+	 && pMap->nEntry > nEntry && PH7_HashmapLast(pMap) ){
+		VmGlobalsPlaceCv(pMap->pVm,pMap,PH7_HashmapLast(pMap));
 	}
 	return rc;
 }
@@ -9995,7 +9995,7 @@ static void VmSpreadCaptureRun(ph7_vm *pVm, ph7_value *pFirst, ph7_hashmap *pMap
 	if( SySetPut(&pVm->aSpreadRun, (const void *)&sRun) != SXRET_OK ){
 		return;
 	}
-	pNode = pMap->pFirst;
+	pNode = PH7_HashmapFirst(pMap);
 	for( i = 0; i < nCount && pNode; i++ ){
 		VmSpreadKey sKey;
 		if( pNode->iType == HASHMAP_BLOB_NODE && SyBlobLength(&pNode->xKey.sKey) > 0 ){
@@ -10138,7 +10138,7 @@ PH7_PRIVATE void VmSpreadExpandMap(ph7_vm *pVm, ph7_value **ppTos, ph7_hashmap *
 		 * pTos is the source slot, which becomes the first element's slot. */
 		VmSpreadCaptureRun(pVm, pTos, pMap, nEntry);
 		/* Overwrite the source slot with the first element */
-		pNode = pMap->pFirst;
+		pNode = PH7_HashmapFirst(pMap);
 		pElem = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj, pNode->nValIdx);
 		PH7_MemObjRelease(pTos);
 		if( pElem ){
@@ -11523,7 +11523,7 @@ static void VmShutdownGlobalPass(ph7_vm *pVm)
 		 * pNext chain (the two link names read the other way round here). */
 		SyBlobInit(&sNames,&pVm->sAllocator);
 		SySetInit(&aEntry,&pVm->sAllocator,sizeof(VmShutdownName));
-		for( pNode = pVm->pGlobal->pLast ; pNode ; pNode = pNode->pNext ){
+		for( pNode = PH7_HashmapLast(pVm->pGlobal) ; pNode ; pNode = pNode->pNext ){
 			VmShutdownName sName;
 			if( pNode->iType != HASHMAP_BLOB_NODE || SyBlobLength(&pNode->xKey.sKey) < 1 ){
 				continue;

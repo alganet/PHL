@@ -641,7 +641,7 @@ static sxi32 ReflectCollectArgs(ph7_context *pCtx, ph7_value *pArray, SySet *pOu
 		return SXRET_OK;
 	}
 	pMap = (ph7_hashmap *)pArray->x.pOther;
-	pEntry = pMap->pFirst;
+	pEntry = PH7_HashmapFirst(pMap);
 	if( ppNodes && pMap->nEntry > 0 ){
 		*ppNodes = (ph7_hashmap_node **)SyMemBackendAlloc(&pCtx->pVm->sAllocator,
 			pMap->nEntry * sizeof(ph7_hashmap_node *));
@@ -741,7 +741,7 @@ static sxi32 ReflectAttrInstantiate(ph7_context *pCtx, ph7_value *pClassName, ph
 	if( pCons == 0 && pArgs && ph7_value_is_array(pArgs) ){
 		/* No constructor to take them: php drops positional arguments in silence but
 		 * refuses a NAMED one, as a call would (`#[A(x: 1)]`). */
-		ph7_hashmap_node *pNode = ((ph7_hashmap *)pArgs->x.pOther)->pFirst;
+		ph7_hashmap_node *pNode = PH7_HashmapFirst(((ph7_hashmap *)pArgs->x.pOther));
 		sxu32 nLeft = ((ph7_hashmap *)pArgs->x.pOther)->nEntry;
 		while( pNode && nLeft-- > 0 ){
 			if( pNode->iType == HASHMAP_BLOB_NODE ){
@@ -2476,7 +2476,7 @@ static void ReflectExportArray(ph7_context *pCtx, SyBlob *pOut, ph7_value *pVal,
 	sxi64 iExpect = 0;
 	sxu32 n;
 	int bList = 1;
-	for( pEntry = pMap->pFirst, n = 0 ; n < pMap->nEntry && pEntry ; n++ ){
+	for( pEntry = PH7_HashmapFirst(pMap), n = 0 ; n < pMap->nEntry && pEntry ; n++ ){
 		if( pEntry->iType == HASHMAP_BLOB_NODE || pEntry->xKey.iKey != iExpect ){
 			bList = 0;
 			break;
@@ -2485,7 +2485,7 @@ static void ReflectExportArray(ph7_context *pCtx, SyBlob *pOut, ph7_value *pVal,
 		pEntry = pEntry->pPrev; /* Reverse link: insertion order */
 	}
 	SyBlobAppend(pOut, "[", sizeof(char));
-	for( pEntry = pMap->pFirst, n = 0 ; n < pMap->nEntry && pEntry ; n++ ){
+	for( pEntry = PH7_HashmapFirst(pMap), n = 0 ; n < pMap->nEntry && pEntry ; n++ ){
 		ph7_value *pMember = (ph7_value *)PH7_MemObjAt(&pCtx->pVm->aMemObj, pEntry->nValIdx);
 		if( n > 0 ){
 			SyBlobAppend(pOut, ", ", sizeof(", ")-1);
@@ -2868,7 +2868,7 @@ static int vm_builtin_ReflectionAttribute_newInstance(ph7_context *pCtx, int nAr
 		 * (zend_attribute_attribute_get_flags takes argument 0) */
 		ph7_value sFlags;
 		PH7_MemObjInit(pVm, &sFlags);
-		PH7_HashmapExtractNodeValue(((ph7_hashmap *)pDeclArgs->x.pOther)->pFirst, &sFlags, FALSE);
+		PH7_HashmapExtractNodeValue(PH7_HashmapFirst(((ph7_hashmap *)pDeclArgs->x.pOther)), &sFlags, FALSE);
 		if( (sFlags.iFlags & MEMOBJ_INT) == 0 ){
 			/* php's own screen on the mask (zend_attribute_attribute_get_flags): no
 			 * coercion, whatever the file's mode */
@@ -2934,7 +2934,7 @@ static int vm_builtin_ReflectionAttribute_newInstance(ph7_context *pCtx, int nAr
 			ph7_value sMember;
 			int bHook;
 			PH7_MemObjInit(pVm, &sMember);
-			PH7_HashmapExtractNodeValue(((ph7_hashmap *)pSpec->x.pOther)->pFirst->pPrev->pPrev,
+			PH7_HashmapExtractNodeValue(PH7_HashmapFirst(((ph7_hashmap *)pSpec->x.pOther))->pPrev->pPrev,
 				&sMember, FALSE);
 			bHook = (sMember.iFlags & MEMOBJ_STRING) && SyBlobLength(&sMember.sBlob) > 0
 				&& ((const char *)SyBlobData(&sMember.sBlob))[0] == '$';
@@ -2958,7 +2958,7 @@ static int vm_builtin_ReflectionAttribute_newInstance(ph7_context *pCtx, int nAr
 			ph7_value sTarget;
 			ph7_class *pOn;
 			PH7_MemObjInit(pVm, &sTarget);
-			PH7_HashmapExtractNodeValue(((ph7_hashmap *)pSpec->x.pOther)->pFirst->pPrev, &sTarget, FALSE);
+			PH7_HashmapExtractNodeValue(PH7_HashmapFirst(((ph7_hashmap *)pSpec->x.pOther))->pPrev, &sTarget, FALSE);
 			pOn = (sTarget.iFlags & MEMOBJ_STRING)
 				? PH7_VmLookupClass(pVm, (const char *)SyBlobData(&sTarget.sBlob), SyBlobLength(&sTarget.sBlob))
 				: 0;
@@ -12492,7 +12492,7 @@ static void ReflectExprWrap(SyBlob *pOut,ReflectExprItem *pItem,int iNeed)
 /* php's array_is_const(): no object or resource at any depth */
 static int ReflectArrayIsConst(ph7_vm *pVm,ph7_hashmap *pMap)
 {
-	ph7_hashmap_node *pNode = pMap->pFirst;
+	ph7_hashmap_node *pNode = PH7_HashmapFirst(pMap);
 	sxu32 n;
 	for( n = 0 ; n < pMap->nEntry && pNode ; n++ ){
 		ph7_value *pVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pNode->nValIdx);

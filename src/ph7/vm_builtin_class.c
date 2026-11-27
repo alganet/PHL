@@ -2402,7 +2402,7 @@ PH7_PRIVATE int vm_builtin_clone(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	MemObjSetType(pCtx->pRet,MEMOBJ_OBJ);
 	if( nArg > 1 && ph7_value_is_array(apArg[1]) ){
 		ph7_hashmap *pMap = (ph7_hashmap *)apArg[1]->x.pOther;
-		ph7_hashmap_node *pNode = pMap->pFirst;
+		ph7_hashmap_node *pNode = PH7_HashmapFirst(pMap);
 		sxu32 n;
 		sxi32 rcUpd = SXRET_OK;
 		/* php gives every readonly property of the copy ONE re-initialization for
@@ -2831,7 +2831,7 @@ PH7_PRIVATE int vm_builtin_call_user_func_array(ph7_context *pCtx,int nArg,ph7_v
 	 * call, so the blobs outlive argument binding. A pure list array (no string
 	 * keys) never allocates aNames and takes the plain positional path. */
 	pMap = (ph7_hashmap *)apArg[1]->x.pOther;
-	pEntry = pMap->pFirst; /* First inserted entry */
+	pEntry = PH7_HashmapFirst(pMap); /* First inserted entry */
 	for( n = 0 ; n < pMap->nEntry ; n++ ){
 		/* Extract node value */
 		if( (pValue = (ph7_value *)PH7_MemObjAt(&pCtx->pVm->aMemObj,pEntry->nValIdx)) != 0 ){

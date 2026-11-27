@@ -812,8 +812,11 @@ struct ph7_hashmap
 {
 	ph7_vm *pVm;                  /* VM that own this instance */
 	ph7_hashmap_node **apBucket;  /* Hash bucket */
-	ph7_hashmap_node *pFirst;     /* First inserted entry */
-	ph7_hashmap_node *pLast;      /* Last inserted entry */
+	/* The first and last inserted entries. Only hashmap.c reads these two
+	 * directly; everything else asks PH7_HashmapFirst()/PH7_HashmapLast(),
+	 * the one door a storage mode without nodes would answer through. */
+	ph7_hashmap_node *pHead;      /* First inserted entry */
+	ph7_hashmap_node *pTail;      /* Last inserted entry */
 	ph7_hashmap_node *pCur;       /* Current entry */
 	sxu32 nSize;                  /* Bucket size */
 	sxu32 nEntry;                 /* Total number of inserted entries */
@@ -858,6 +861,10 @@ struct ph7_hashmap
 									 * advances any cursor parked on a dying node,
 									 * node link re-arms parked cursors) */
 };
+/* The entry walk's two ends, for every walker outside hashmap.c. */
+#define PH7_HashmapFirst(MAP) ((MAP)->pHead)
+#define PH7_HashmapLast(MAP)  ((MAP)->pTail)
+
 /*
  * Hashmap control flags.
  */

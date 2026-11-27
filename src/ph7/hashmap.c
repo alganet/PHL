@@ -74,7 +74,7 @@ PH7_PRIVATE sxi64 HashmapCount(ph7_hashmap *pMap,int bRecursive,int *pCycleDetec
 		iCount = pMap->nEntry;
 	}else{
 		/* Recursive hashmap walk */
-		ph7_hashmap_node *pEntry = pMap->pLast;
+		ph7_hashmap_node *pEntry = pMap->pTail;
 		ph7_value *pElem;
 		sxu32 n = 0;
 		if( PH7_VmCStackExhausted(pMap->pVm,PH7_WALK_STACK_SLACK) ){
@@ -186,13 +186,13 @@ static void HashmapNodeLink(ph7_hashmap *pMap,ph7_hashmap_node *pNode,sxu32 nBuc
 	}
 	pMap->apBucket[nBucketIdx] = pNode;
 	/* Link to the map list */
-	if( pMap->pFirst == 0 ){
-		pMap->pFirst = pMap->pLast = pNode;
+	if( pMap->pHead == 0 ){
+		pMap->pHead = pMap->pTail = pNode;
 		/* Point to the first inserted node */
 		pMap->pCur = pNode;
 		pMap->bCurOff = 0;
 	}else{
-		MACRO_LD_PUSH(pMap->pLast,pNode);
+		MACRO_LD_PUSH(pMap->pTail,pNode);
 		if( pMap->pCur == 0 && pMap->bCurOff ){
 			/* The pointer stood past the end, where this element lands (bCurOff) */
 			pMap->pCur = pNode;
@@ -232,8 +232,8 @@ PH7_PRIVATE void PH7_HashmapUnlinkNode(ph7_hashmap_node *pNode,int bRestore)
 	if( pNode->pNextCollide ){
 		pNode->pNextCollide->pPrevCollide = pNode->pPrevCollide;
 	}
-	if( pMap->pFirst == pNode ){
-		pMap->pFirst = pNode->pPrev;
+	if( pMap->pHead == pNode ){
+		pMap->pHead = pNode->pPrev;
 	}
 	if( pMap->pCur == pNode ){
 		/* Advance the node cursor */
@@ -251,7 +251,7 @@ PH7_PRIVATE void PH7_HashmapUnlinkNode(ph7_hashmap_node *pNode,int bRestore)
 		}
 	}
 	/* Unlink from the map list */
-	MACRO_LD_REMOVE(pMap->pLast,pNode);
+	MACRO_LD_REMOVE(pMap->pTail,pNode);
 	if( bRestore ){
 		/* Remove the ph7_value associated with this node from the reference table */
 		PH7_VmRefObjRemove(pVm,pNode->nValIdx,0,pNode);
@@ -268,7 +268,7 @@ PH7_PRIVATE void PH7_HashmapUnlinkNode(ph7_hashmap_node *pNode,int bRestore)
 			SyMemBackendFree(&pVm->sAllocator,pMap->apBucket);
 			pMap->apBucket = 0;
 			pMap->nSize = 0;
-			pMap->pFirst = pMap->pLast = pMap->pCur = 0;
+			pMap->pHead = pMap->pTail = pMap->pCur = 0;
 		}
 		if( bRestore ){
 			/* Restore to the freelist — but only if this node was the LAST holder. A
@@ -327,7 +327,7 @@ static sxi32 HashmapGrowBucket(ph7_hashmap *pMap)
 			return SXRET_OK;
 		}
 		/* Rehash old entries */
-		pEntry = pMap->pFirst;
+		pEntry = pMap->pHead;
 		n = 0;
 		for( ;; ){
 			if( n >= pMap->nEntry ){
@@ -1213,7 +1213,7 @@ PH7_PRIVATE int HashmapFindValue(
 	sxi32 rc;
 	sxu32 n;
 	/* Perform a linear search since we cannot sort the hashmap based on values */
-	pEntry = pMap->pFirst;
+	pEntry = pMap->pHead;
 	n = pMap->nEntry;
 	PH7_MemObjInit(pMap->pVm,&sVal);
 	PH7_MemObjInit(pMap->pVm,&sNeedle);
@@ -1423,8 +1423,8 @@ static sxi32 HashmapCmpWalk(
 		 * this file's forward-iteration convention) in lockstep and compare each
 		 * position's key then value. (Loose '==' below stays order-insensitive,
 		 * matching each left key by lookup into the right map.) */
-		ph7_hashmap_node *pLs = pLeft->pFirst;
-		ph7_hashmap_node *pRs = pRight->pFirst;
+		ph7_hashmap_node *pLs = pLeft->pHead;
+		ph7_hashmap_node *pRs = pRight->pHead;
 		for( n = pLeft->nEntry ; n > 0 ; n-- ){
 			/* Keys must match in type and value at this position */
 			if( pLs->iType != pRs->iType ){
@@ -1453,7 +1453,7 @@ static sxi32 HashmapCmpWalk(
 		return 0; /* Same pairs, same order */
 	}
 	/* Point to the first inserted entry of the left hashmap */
-	pLe = pLeft->pFirst;
+	pLe = pLeft->pHead;
 	pRe = 0; /* cc warning */
 	/* Perform the comparison */
 	n = pLeft->nEntry;
@@ -1659,7 +1659,7 @@ PH7_PRIVATE sxi32 HashmapMerge(ph7_hashmap *pSrc,ph7_hashmap *pDest)
 		return SXRET_OK;
 	}
 	/* Point to the first inserted entry in the source */
-	pEntry = pSrc->pFirst;
+	pEntry = pSrc->pHead;
 	/* Perform the merge */
 	for( n = 0 ; n < pSrc->nEntry ; ++n ){
 		/* Extract the node value */
@@ -1709,7 +1709,7 @@ PH7_PRIVATE sxi32 HashmapOverwrite(ph7_hashmap *pSrc,ph7_hashmap *pDest)
 		return SXRET_OK;
 	}
 	/* Point to the first inserted entry in the source */
-	pEntry = pSrc->pFirst;
+	pEntry = pSrc->pHead;
 	/* Perform the merge */
 	for( n = 0 ; n < pSrc->nEntry ; ++n ){
 		/* Extract the node value */
@@ -1744,7 +1744,7 @@ PH7_PRIVATE sxi32 PH7_HashmapDup(ph7_hashmap *pSrc,ph7_hashmap *pDest)
 		return SXRET_OK;
 	}
 	/* Point to the first inserted entry in the source */
-	pEntry = pSrc->pFirst;
+	pEntry = pSrc->pHead;
 	/* Perform the duplication */
 	for( n = 0 ; n < pSrc->nEntry ; ++n ){
 		/* Extract the node value */
@@ -1793,7 +1793,7 @@ PH7_PRIVATE sxi32 PH7_HashmapDupMaterialized(ph7_hashmap *pSrc,ph7_hashmap *pDes
 	if( pSrc == pDest ){
 		return SXRET_OK;
 	}
-	pEntry = pSrc->pFirst;
+	pEntry = pSrc->pHead;
 	for( n = 0 ; n < pSrc->nEntry ; ++n ){
 		/* Extract the node value (resolves foreign references) */
 		pVal = HashmapExtractNodeValue(pEntry);
@@ -1860,7 +1860,7 @@ static sxi32 HashmapByRefStepRefs(ph7_hashmap *pMap)
  */
 static void HashmapCowCopyCursor(ph7_hashmap *pSrc,ph7_hashmap *pDst)
 {
-	ph7_hashmap_node *pS = pSrc->pFirst,*pD = pDst->pFirst;
+	ph7_hashmap_node *pS = pSrc->pHead,*pD = pDst->pHead;
 	sxu32 n;
 	for( n = 0 ; pS && pD && n < pSrc->nEntry ; n++ ){
 		if( pS == pSrc->pCur ){
@@ -1871,7 +1871,7 @@ static void HashmapCowCopyCursor(ph7_hashmap *pSrc,ph7_hashmap *pDst)
 		pS = pS->pPrev; /* Reverse link */
 		pD = pD->pPrev;
 	}
-	pDst->pCur = pDst->pFirst;
+	pDst->pCur = pDst->pHead;
 	pDst->bCurOff = 0;
 }
 /*
@@ -1892,7 +1892,7 @@ static void HashmapCowMoveSteps(ph7_hashmap *pOld,ph7_hashmap *pNew,sxu32 nIdx)
 		ph7_foreach_step *pStep = *ppLink;
 		if( (pStep->iFlags & PH7_4EACH_STEP_VARSRC) && pStep->nSrcSlot == nIdx
 		 && ((pStep->iFlags & PH7_4EACH_STEP_NOHOLD) || pOld->iRef > 1) ){
-			ph7_hashmap_node *pS = pOld->pFirst,*pD = pNew->pFirst,*pCur = 0;
+			ph7_hashmap_node *pS = pOld->pHead,*pD = pNew->pHead,*pCur = 0;
 			while( pS && pD && pStep->pCursor ){
 				if( pS == pStep->pCursor ){
 					pCur = pD;
@@ -2086,7 +2086,7 @@ PH7_PRIVATE sxi32 PH7_HashmapUnion(ph7_hashmap *pLeft,ph7_hashmap *pRight)
 		return SXRET_OK;
 	}
 	/* Perform the union */
-	pEntry = pRight->pFirst;
+	pEntry = pRight->pHead;
 	for(n = 0 ; n < pRight->nEntry ; ++n ){
 		/* Make sure the given key does not exists in the left array */
 		if( pEntry->iType == HASHMAP_BLOB_NODE ){
@@ -2291,7 +2291,7 @@ PH7_PRIVATE sxi32 PH7_HashmapRelease(ph7_hashmap *pMap,int FreeDS)
 	pVm->pFencedExc = 0;
 	pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
 	n = 0;
-	pEntry = pMap->pFirst;
+	pEntry = pMap->pHead;
 	for(;;){
 		if( n >= pMap->nEntry ){
 			break;
@@ -2345,7 +2345,7 @@ PH7_PRIVATE sxi32 PH7_HashmapRelease(ph7_hashmap *pMap,int FreeDS)
 		pMap->iNextIdx = 0;
 	pMap->bIntKeySeen = 0;
 		pMap->nEntry = pMap->nSize = 0;
-		pMap->pFirst = pMap->pLast = pMap->pCur = 0;
+		pMap->pHead = pMap->pTail = pMap->pCur = 0;
 	}
 	return SXRET_OK;
 }
@@ -2542,7 +2542,7 @@ PH7_PRIVATE sxi32 PH7_HashmapInsertByRef(
  */
 PH7_PRIVATE void PH7_HashmapRegisterForeachStep(ph7_hashmap *pMap,ph7_foreach_step *pStep)
 {
-	pStep->pCursor = pMap->pFirst;
+	pStep->pCursor = pMap->pHead;
 	pStep->pNextActive = pMap->pActiveSteps;
 	pMap->pActiveSteps = pStep;
 }
@@ -2623,7 +2623,7 @@ PH7_PRIVATE void PH7_HashmapExtractNodeKey(ph7_hashmap_node *pNode,ph7_value *pK
  */
 PH7_PRIVATE int PH7_HashmapValuesToSet(ph7_hashmap *pMap,SySet *pOut)
 {
-	ph7_hashmap_node *pEntry = pMap->pFirst;
+	ph7_hashmap_node *pEntry = pMap->pHead;
 	ph7_value *pValue;
 	sxu32 n;
 	/* Initialize the container */
@@ -2765,7 +2765,7 @@ PH7_PRIVATE void PH7_RegisterHashmapFunctions(ph7_vm *pVm)
  */
 PH7_PRIVATE sxi32 PH7_HashmapDumpEntries(SyBlob *pOut,ph7_hashmap *pMap,int ShowType,int nTab,int nDepth,int bProp)
 {
-	ph7_hashmap_node *pEntry = pMap->pFirst;
+	ph7_hashmap_node *pEntry = pMap->pHead;
 	ph7_value *pObj;
 	sxu32 n = 0;
 	int isRef;
@@ -2930,7 +2930,7 @@ PH7_PRIVATE sxi32 PH7_HashmapWalk(
 	PH7_MemObjInit(pMap->pVm,&sKey);
 	PH7_MemObjInit(pMap->pVm,&sValue);
 	n = pMap->nEntry;
-	pEntry = pMap->pFirst;
+	pEntry = pMap->pHead;
 	/* Start the iteration process */
 	for(;;){
 		if( n < 1 ){

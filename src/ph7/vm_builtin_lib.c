@@ -791,7 +791,7 @@ PH7_PRIVATE void PH7_VmTraceToString(ph7_vm *pVm,ph7_value *pTrace,int bMainMark
 	if( pTrace && (pTrace->iFlags & MEMOBJ_HASHMAP) && pTrace->x.pOther ){
 		pMap = (ph7_hashmap *)pTrace->x.pOther;
 		/* Insertion order is pFirst then the pPrev chain (rule 12). */
-		for( pEntry = pMap->pFirst ; pEntry ; pEntry = pEntry->pPrev ){
+		for( pEntry = PH7_HashmapFirst(pMap) ; pEntry ; pEntry = pEntry->pPrev ){
 			ph7_value *pFrameVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pEntry->nValIdx);
 			ph7_hashmap *pFrame;
 			ph7_value *pFile;
@@ -836,7 +836,7 @@ PH7_PRIVATE void PH7_VmTraceToString(ph7_vm *pVm,ph7_value *pTrace,int bMainMark
 					ph7_hashmap *pArgMap = (ph7_hashmap *)pArgs->x.pOther;
 					ph7_hashmap_node *pArg;
 					int bFirst = 1;
-					for( pArg = pArgMap->pFirst ; pArg ; pArg = pArg->pPrev ){
+					for( pArg = PH7_HashmapFirst(pArgMap) ; pArg ; pArg = pArg->pPrev ){
 						if( !bFirst ){
 							SyBlobAppend(pOut,", ",sizeof(", ")-1);
 						}

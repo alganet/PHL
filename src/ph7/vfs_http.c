@@ -526,7 +526,7 @@ static void HttpCollectUserHeaders(ph7_vm *pVm,ph7_value *pOpt,SyBlob *pHdrs)
 	if( pOpt->iFlags & MEMOBJ_HASHMAP ){
 		ph7_hashmap *pMap = (ph7_hashmap *)pOpt->x.pOther;
 		ph7_hashmap_node *pEntry;
-		pMap->pCur = pMap->pFirst;
+		pMap->pCur = PH7_HashmapFirst(pMap);
 		while( (pEntry = PH7_HashmapGetNextEntry(pMap)) != 0 ){
 			ph7_value *pVal = HashmapExtractNodeValue(pEntry);
 			if( pVal && (pVal->iFlags & MEMOBJ_STRING) ){
@@ -702,7 +702,7 @@ static int HttpProxyAuth(ph7_value *pOpt,SyBlob *pOut)
 	if( pOpt->iFlags & MEMOBJ_HASHMAP ){
 		ph7_hashmap *pMap = (ph7_hashmap *)pOpt->x.pOther;
 		ph7_hashmap_node *pEntry;
-		pMap->pCur = pMap->pFirst;
+		pMap->pCur = PH7_HashmapFirst(pMap);
 		while( (pEntry = PH7_HashmapGetNextEntry(pMap)) != 0 ){
 			ph7_value *pVal = HashmapExtractNodeValue(pEntry);
 			if( pVal && (pVal->iFlags & MEMOBJ_STRING)

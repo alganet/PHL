@@ -1328,7 +1328,7 @@ static void PdoCallCtor(ph7_vm *pVm,ph7_class_instance *pObj,ph7_class_method *p
 	int nArg = 0;
 	if( pArgs && (pArgs->iFlags & MEMOBJ_HASHMAP) ){
 		ph7_hashmap *pMap = (ph7_hashmap *)pArgs->x.pOther;
-		ph7_hashmap_node *pEntry = pMap->pFirst;
+		ph7_hashmap_node *pEntry = PH7_HashmapFirst(pMap);
 		sxu32 n,nCount = pMap->nEntry;
 		if( nCount > (sxu32)SX_ARRAYSIZE(apArgStack) ){
 			/* Every constructor argument goes through: php sets no cap. */
@@ -1660,7 +1660,7 @@ static void PdoWriteRowProps(ph7_vm *pVm,ph7_class_instance *pObj,ph7_value *pRo
 		return;
 	}
 	pMap = (ph7_hashmap *)pRow->x.pOther;
-	pEntry = pMap->pFirst;
+	pEntry = PH7_HashmapFirst(pMap);
 	nCount = pMap->nEntry;
 	for( n = 0 ; n < nCount && pEntry ; ++n, pEntry = pEntry->pPrev ){
 		ph7_value sKey;
@@ -1715,7 +1715,7 @@ static int PdoRowIntoObject(ph7_vm *pVm,phl_pdo_stmt *pSt,ph7_class *pClass,
 	}
 	{
 		ph7_hashmap *pMap = (ph7_hashmap *)pRow->x.pOther;
-		ph7_hashmap_node *pEntry = pMap->pFirst;
+		ph7_hashmap_node *pEntry = PH7_HashmapFirst(pMap);
 		sxu32 n,nCount = pMap->nEntry;
 		for( n = 0 ; n < nCount && pEntry ; ++n, pEntry = pEntry->pPrev ){
 			ph7_value sKey;
@@ -4284,7 +4284,7 @@ static int PdoBindFromArray(ph7_vm *pVm,phl_pdo_stmt *pSt,ph7_value *pArray)
 	}
 	pMap = (ph7_hashmap *)pArray->x.pOther;
 	nCount = pMap->nEntry;
-	pEntry = pMap->pFirst;
+	pEntry = PH7_HashmapFirst(pMap);
 	for( n = 0 ; n < nCount && pEntry ; ++n, pEntry = pEntry->pPrev ){
 		ph7_value sKey;
 		ph7_value *pVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pEntry->nValIdx);
@@ -4677,7 +4677,7 @@ static void PdoApplyOptions(phl_pdo *pConn,ph7_value *pOptions)
 	}
 	pMap = (ph7_hashmap *)pOptions->x.pOther;
 	nCount = pMap->nEntry;
-	pEntry = pMap->pFirst;
+	pEntry = PH7_HashmapFirst(pMap);
 	for( n = 0 ; n < nCount && pEntry ; ++n, pEntry = pEntry->pPrev ){
 		ph7_value sKey;
 		ph7_value *pVal;

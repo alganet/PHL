@@ -649,7 +649,7 @@ static X509_STORE * SslStoreFromCaInfo(ph7_context *pCtx,ph7_value *pList)
 		return pStore;
 	}
 	pMap = (ph7_hashmap *)pList->x.pOther;
-	pEntry = pMap->pFirst;
+	pEntry = PH7_HashmapFirst(pMap);
 	for( i = 0 ; i < pMap->nEntry ; ++i ){
 		ph7_value *pData = HashmapExtractNodeValue(pEntry);
 		pEntry = pEntry->pPrev;
@@ -884,7 +884,7 @@ static int SslBuildSubject(ph7_context *pCtx,X509_NAME *pName,ph7_value *pDn,Ssl
 		return 0;
 	}
 	pMap = (ph7_hashmap *)pDn->x.pOther;
-	pEntry = pMap->pFirst;
+	pEntry = PH7_HashmapFirst(pMap);
 	for( i = 0 ; i < pMap->nEntry ; ++i ){
 		ph7_value sKey;
 		ph7_value *pData = HashmapExtractNodeValue(pEntry);
@@ -1389,7 +1389,7 @@ static int SslPkcs12Export(ph7_context *pCtx,int nArg,ph7_value **apArg,int bToF
 		pVal = ph7_array_fetch(pOpts,"extracerts",-1);
 		if( pVal && ph7_value_is_array(pVal) ){
 			ph7_hashmap *pMap = (ph7_hashmap *)pVal->x.pOther;
-			ph7_hashmap_node *pEntry = pMap->pFirst;
+			ph7_hashmap_node *pEntry = PH7_HashmapFirst(pMap);
 			sxu32 i;
 			pChain = sk_X509_new_null();
 			for( i = 0 ; pChain && i < pMap->nEntry ; ++i ){
@@ -1646,7 +1646,7 @@ static void SslWriteHeaders(ph7_context *pCtx,ph7_value *pHeaders,BIO *pOut)
 		return;
 	}
 	pMap = (ph7_hashmap *)pHeaders->x.pOther;
-	pEntry = pMap->pFirst;
+	pEntry = PH7_HashmapFirst(pMap);
 	for( i = 0 ; i < pMap->nEntry ; ++i ){
 		ph7_value sKey;
 		ph7_value *pData = HashmapExtractNodeValue(pEntry);
@@ -1692,7 +1692,7 @@ static STACK_OF(X509) * SslRecipients(ph7_context *pCtx,ph7_value *pVal)
 	}
 	if( ph7_value_is_array(pVal) ){
 		ph7_hashmap *pMap = (ph7_hashmap *)pVal->x.pOther;
-		ph7_hashmap_node *pEntry = pMap->pFirst;
+		ph7_hashmap_node *pEntry = PH7_HashmapFirst(pMap);
 		sxu32 i;
 		for( i = 0 ; i < pMap->nEntry ; ++i ){
 			ph7_value *pData = HashmapExtractNodeValue(pEntry);

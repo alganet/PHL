@@ -7406,7 +7406,7 @@ case PH7_OP_YIELD_FROM: {
 #endif
 		if( pTos->iFlags & MEMOBJ_HASHMAP ){
 			PH7_MemObjStore(pTos,&pCtxFrom->sDelegate);
-			pCtxFrom->pDelegateNode = ((ph7_hashmap *)pCtxFrom->sDelegate.x.pOther)->pFirst;
+			pCtxFrom->pDelegateNode = PH7_HashmapFirst(((ph7_hashmap *)pCtxFrom->sDelegate.x.pOther));
 			pCtxFrom->iDelegateState = 1;
 		}else if( pTos->iFlags & MEMOBJ_OBJ ){
 			ph7_class_instance *pThis = (ph7_class_instance *)pTos->x.pOther;

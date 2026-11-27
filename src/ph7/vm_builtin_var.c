@@ -331,7 +331,7 @@ PH7_PRIVATE int vm_builtin_get_defined_vars(ph7_context *pCtx,int nArg,ph7_value
 		 * shows: the superglobals something has put there, in php's order
 		 * (PH7_VmArrangeGlobals), and the globals. */
 		ph7_hashmap_node *pNode;
-		for( pNode = pVm->pGlobal->pFirst ; pNode ; pNode = pNode->pPrev ){
+		for( pNode = PH7_HashmapFirst(pVm->pGlobal) ; pNode ; pNode = pNode->pPrev ){
 			ph7_value *pObj = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pNode->nValIdx);
 			ph7_value sKey;
 			if( pObj == 0 ){

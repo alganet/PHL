@@ -3120,14 +3120,14 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 			if( rc == SXRET_OK ){
 				/* Point to the last inserted entry -- which a new global is not:
 				 * VmGlobalsPlaceCv may have moved it to its compiled place. */
-				pNode = pMap->pLast;
+				pNode = PH7_HashmapLast(pMap);
 				if( pMap == pVm->pGlobal && pIdx ){
 					PH7_HashmapLookup(pMap,pIdx,&pNode);
 				}
 			}else{
 				/* An append lvalue (`$a[][...] = v`) whose saturated auto-index
 				 * is occupied threw php's catchable Error. Dispatch it here —
-				 * falling through with a stale pMap->pLast is what silently
+				 * falling through with a stale pMap->pTail is what silently
 				 * overwrote $a[PHP_INT_MAX]. */
 				PH7_DISPATCH_ENFORCE_RC(rc)
 			}

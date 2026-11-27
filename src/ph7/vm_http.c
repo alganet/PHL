@@ -595,7 +595,7 @@ static int VmHttpOrderHas(const SyBlob *pOrder,char c)
  */
 static void VmHttpMergeTrack(ph7_context *pCtx,ph7_hashmap *pDest,ph7_hashmap *pSrc,int nDepth)
 {
-	ph7_hashmap_node *pEntry = pSrc->pFirst;
+	ph7_hashmap_node *pEntry = PH7_HashmapFirst(pSrc);
 	ph7_value sKey;
 	sxu32 n;
 	PH7_MemObjInit(pCtx->pVm,&sKey);

@@ -433,7 +433,7 @@ static void WmPrune(ph7_vm *pVm,ph7_class_instance *pWm)
 	}
 	/* pFirst then the pPrev chain IS insertion order here: MACRO_LD_PUSH links a
 	 * new node in through pNext, so pNext points at the OLDER neighbour. */
-	for( pNode = pRefs->pFirst ; pNode ; pNode = pNext ){
+	for( pNode = PH7_HashmapFirst(pRefs) ; pNode ; pNode = pNext ){
 		pNext = pNode->pPrev;
 		if( WmNodeTarget(pNode) == 0 ){
 			sxi64 iId = pNode->xKey.iKey;
@@ -472,7 +472,7 @@ static sxi32 WmPresent(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut,int
 		return SXRET_OK;
 	}
 	/* pFirst then the pPrev chain is insertion order (see WmPrune) */
-	for( pNode = pRefs->pFirst ; pNode ; pNode = pNode->pPrev ){
+	for( pNode = PH7_HashmapFirst(pRefs) ; pNode ; pNode = pNode->pPrev ){
 		ph7_class_instance *pTarget = WmNodeTarget(pNode);
 		ph7_hashmap_node *pVal;
 		ph7_hashmap *pHm;
@@ -673,7 +673,7 @@ static void WmRewind(ph7_vm *pVm,ph7_class_instance *pIt)
 	}
 	WmPrune(pVm,pWm);
 	pRefs = WmStore(pVm,pWm,WM_REFS);
-	WmSettle(pVm,pIt,pRefs ? pRefs->pFirst : 0);
+	WmSettle(pVm,pIt,pRefs ? PH7_HashmapFirst(pRefs) : 0);
 }
 static void WmNext(ph7_vm *pVm,ph7_class_instance *pIt)
 {
@@ -978,7 +978,7 @@ static void SplCursorsFollow(ph7_hashmap *pOld,ph7_hashmap *pNew,ph7_class_insta
 	while( *ppLink ){
 		ph7_foreach_step *pStep = *ppLink;
 		if( (pStep->iFlags & PH7_4EACH_STEP_SPLCUR) && pStep->pOwner == pOwner ){
-			ph7_hashmap_node *pS = pOld->pFirst,*pD = pNew->pFirst,*pCur = 0;
+			ph7_hashmap_node *pS = PH7_HashmapFirst(pOld),*pD = PH7_HashmapFirst(pNew),*pCur = 0;
 			while( pS && pD && pStep->pCursor ){
 				if( pS == pStep->pCursor ){
 					pCur = pD;
@@ -1203,7 +1203,7 @@ PH7_PRIVATE sxu32 PH7_SplDimElemSlot(ph7_vm *pVm,ph7_class_instance *pThis,ph7_v
 			if( PH7_HashmapInsert(pMap,pKey,0) != SXRET_OK ){
 				return SXU32_HIGH;
 			}
-			pNode = pMap->pLast;
+			pNode = PH7_HashmapLast(pMap);
 		}
 		return pNode ? pNode->nValIdx : SXU32_HIGH;
 	}
@@ -1572,7 +1572,7 @@ static void SplStoreInsert(ph7_hashmap *pMap,ph7_value *pKey,ph7_value *pVal)
 	}
 	PH7_HashmapInsert(pMap,pKey,pVal);
 	if( bPastEnd && pMap->nEntry > nBefore ){
-		pMap->pCur = pMap->pLast;
+		pMap->pCur = PH7_HashmapLast(pMap);
 	}
 }
 static int vm_builtin_SplStore_offsetSet(ph7_context *pCtx,int nArg,ph7_value **apArg)
@@ -1722,7 +1722,7 @@ static int SplArraySortCall(ph7_context *pCtx,const char *zName,ProchHostFunctio
 		for( pStep = pSorted ? pSorted->pActiveSteps : 0 ; pStep && nStep < SX_ARRAYSIZE(aStep)
 		   ; pStep = pStep->pNextActive ){
 			if( pStep->iFlags & PH7_4EACH_STEP_SPLCUR ){
-				ph7_hashmap_node *pN = pSorted->pFirst;
+				ph7_hashmap_node *pN = PH7_HashmapFirst(pSorted);
 				sxi32 iPos = 0;
 				while( pN && pN != pStep->pCursor ){
 					pN = pN->pPrev;
@@ -1737,7 +1737,7 @@ static int SplArraySortCall(ph7_context *pCtx,const char *zName,ProchHostFunctio
 		PH7_NativeSetAttrInt(pVm,pThis,SPL_LK,PH7_NativeAttrInt(pThis,SPL_LK) - 1);
 		for( k = 0 ; k < nStep ; ++k ){
 			if( aStep[k]->xIter.pMap == pSorted && aPos[k] >= 0 ){
-				ph7_hashmap_node *pN = pSorted->pFirst;
+				ph7_hashmap_node *pN = PH7_HashmapFirst(pSorted);
 				sxi32 i;
 				for( i = 0 ; i < aPos[k] && pN ; ++i ){
 					pN = pN->pPrev;
@@ -1861,7 +1861,7 @@ static int vm_builtin_ArrayIterator_rewind(ph7_context *pCtx,int nArg,ph7_value 
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( pStep && pMap ){
-		pStep->pCursor = pMap->pFirst;
+		pStep->pCursor = PH7_HashmapFirst(pMap);
 	}
 	ph7_result_null(pCtx);
 	return PH7_OK;
@@ -1890,7 +1890,7 @@ static int vm_builtin_ArrayIterator_seek(ph7_context *pCtx,int nArg,ph7_value **
 	{
 		ph7_foreach_step *pStep = SplCursor(pCtx->pVm,PH7_ContextThis(pCtx),pMap);
 		if( pStep ){
-			pStep->pCursor = pMap->pFirst;
+			pStep->pCursor = PH7_HashmapFirst(pMap);
 			for( i = 0 ; i < iOffset && pStep->pCursor ; ++i ){
 				pStep->pCursor = pStep->pCursor->pPrev; /* insertion order: the pPrev chain */
 			}
@@ -1915,7 +1915,7 @@ static int vm_builtin_ArrayIterator_construct(ph7_context *pCtx,int nArg,ph7_val
 	if( pMap ){
 		ph7_foreach_step *pStep = SplCursor(pVm,pThis,pMap);
 		if( pStep ){
-			pStep->pCursor = pMap->pFirst; /* a fresh walk starts at the first element */
+			pStep->pCursor = PH7_HashmapFirst(pMap); /* a fresh walk starts at the first element */
 		}
 	}
 	return PH7_OK;
@@ -2554,7 +2554,7 @@ static ph7_hashmap_node * SplPropNode(ph7_vm *pVm,ph7_class_instance *pThis,
 	bHit = PH7_HashmapLookup(pMap,&sKey,&pNode) == SXRET_OK;
 	if( !bHit && bCreate ){
 		if( PH7_HashmapInsert(pMap,&sKey,0) == SXRET_OK ){
-			pNode = pMap->pLast;
+			pNode = PH7_HashmapLast(pMap);
 			bHit = pNode != 0;
 		}
 	}
@@ -4207,7 +4207,7 @@ static void ApListRewind(ph7_vm *pVm,ph7_class_instance *pThis)
 	ph7_hashmap *pMap = ApMap(pVm,pThis);
 	ph7_foreach_step *pStep = ApCur(pVm,pThis);
 	if( pMap && pStep ){
-		pStep->pCursor = pMap->pFirst;
+		pStep->pCursor = PH7_HashmapFirst(pMap);
 	}
 }
 static void ApListNext(ph7_vm *pVm,ph7_class_instance *pThis)
@@ -7250,10 +7250,10 @@ static ph7_value * DllSlotRaw(ph7_vm *pVm,ph7_class_instance *pThis)
 /* The head's key: list index i is key base+i */
 static sxi64 DllBase(ph7_hashmap *pMap)
 {
-	if( pMap == 0 || pMap->nEntry < 1 || pMap->pFirst->iType != HASHMAP_INT_NODE ){
+	if( pMap == 0 || pMap->nEntry < 1 || PH7_HashmapFirst(pMap)->iType != HASHMAP_INT_NODE ){
 		return 0;
 	}
-	return pMap->pFirst->xKey.iKey;
+	return PH7_HashmapFirst(pMap)->xKey.iKey;
 }
 /* Keys back to 0..n-1, for a door that hands them out */
 static void DllRenumber(ph7_hashmap *pMap)
@@ -7265,14 +7265,14 @@ static void DllRenumber(ph7_hashmap *pMap)
 	}
 	pMap->iNextIdx = 0;
 	pMap->bIntKeySeen = 0;
-	pEntry = pMap->pFirst;
+	pEntry = PH7_HashmapFirst(pMap);
 	for( n = pMap->nEntry ; n > 0 && pEntry ; --n ){
 		if( pEntry->iType == HASHMAP_INT_NODE ){
 			HashmapRehashIntNode(pEntry);
 		}
 		pEntry = pEntry->pPrev; /* reverse link */
 	}
-	pMap->pCur = pMap->pFirst;
+	pMap->pCur = PH7_HashmapFirst(pMap);
 }
 static ph7_value * DllSlot(ph7_vm *pVm,ph7_class_instance *pThis)
 {
@@ -7377,12 +7377,12 @@ static void DllShiftHead(ph7_context *pCtx,ph7_class_instance *pThis,int bResult
 	if( pMap == 0 || pMap->nEntry < 1 ){
 		return;
 	}
-	pObj = HashmapExtractNodeValue(pMap->pFirst);
+	pObj = HashmapExtractNodeValue(PH7_HashmapFirst(pMap));
 	if( pObj && bResult ){
 		ph7_result_value(pCtx,pObj);
 	}
-	PH7_HashmapUnlinkNode(pMap->pFirst,TRUE);
-	pMap->pCur = pMap->pFirst;
+	PH7_HashmapUnlinkNode(PH7_HashmapFirst(pMap),TRUE);
+	pMap->pCur = PH7_HashmapFirst(pMap);
 }
 static int vm_builtin_SplDll_push(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
@@ -7422,7 +7422,7 @@ static int vm_builtin_SplDll_unshift(ph7_context *pCtx,int nArg,ph7_value **apAr
 			return PH7_ContextMemoryError(pCtx);
 		}
 		PH7_HashmapMoveLastAfter(pMap,0 /* the very beginning */);
-		pMap->pCur = pMap->pFirst;
+		pMap->pCur = PH7_HashmapFirst(pMap);
 	}
 	ph7_result_null(pCtx);
 	return PH7_OK;
@@ -7835,16 +7835,16 @@ static void DllDropEnd(ph7_vm *pVm,ph7_class_instance *pSrc,int bTail)
 		return;
 	}
 	if( bTail ){
-		pEntry = pMap->pLast;
+		pEntry = PH7_HashmapLast(pMap);
 		if( pEntry->iType == HASHMAP_INT_NODE && pEntry->xKey.iKey == pMap->iNextIdx - 1 ){
 			pMap->iNextIdx--;
 		}
 		PH7_HashmapUnlinkNode(pEntry,TRUE);
-		pMap->pCur = pMap->pFirst;
+		pMap->pCur = PH7_HashmapFirst(pMap);
 		return;
 	}
-	PH7_HashmapUnlinkNode(pMap->pFirst,TRUE);
-	pMap->pCur = pMap->pFirst;
+	PH7_HashmapUnlinkNode(PH7_HashmapFirst(pMap),TRUE);
+	pMap->pCur = PH7_HashmapFirst(pMap);
 }
 static void DllItNext(ph7_vm *pVm,ph7_class_instance *pIt)
 {
@@ -8994,7 +8994,7 @@ static sxi32 HeapUnserializeFail(ph7_context *pCtx,ph7_class_instance *pPrev)
 static sxi32 HeapUnserializeElems(ph7_context *pCtx,ph7_value *pElems,int bPq)
 {
 	ph7_hashmap_node *pNode;
-	for( pNode = ((ph7_hashmap *)pElems->x.pOther)->pFirst ; pNode ; pNode = pNode->pPrev ){
+	for( pNode = PH7_HashmapFirst(((ph7_hashmap *)pElems->x.pOther)) ; pNode ; pNode = pNode->pPrev ){
 		ph7_value *pVal = HashmapExtractNodeValue(pNode);
 		sxi32 rc;
 		if( pVal == 0 ){
@@ -9433,7 +9433,7 @@ static sxi32 FaResize(ph7_vm *pVm,ph7_class_instance *pThis,sxi64 nNew)
 		{
 			ph7_hashmap *pDoomed = (ph7_hashmap *)sDoomed.x.pOther;
 			while( pDoomed && pDoomed->nEntry > 0 ){
-				PH7_HashmapUnlinkNode(nNew == 0 ? pDoomed->pLast : pDoomed->pFirst,TRUE);
+				PH7_HashmapUnlinkNode(nNew == 0 ? PH7_HashmapLast(pDoomed) : PH7_HashmapFirst(pDoomed),TRUE);
 			}
 		}
 		PH7_MemObjRelease(&sDoomed);
@@ -9460,8 +9460,8 @@ static void FaRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 	if( pMap == 0 || pMap->iRef != 1 ){
 		return;
 	}
-	while( pMap->nEntry > 0 && pMap->pLast ){
-		PH7_HashmapUnlinkNode(pMap->pLast,TRUE);
+	while( pMap->nEntry > 0 && PH7_HashmapLast(pMap) ){
+		PH7_HashmapUnlinkNode(PH7_HashmapLast(pMap),TRUE);
 	}
 }
 /* php's "called __construct() twice" / "mid-resize" test the re-initialising
@@ -9650,7 +9650,7 @@ static int vm_builtin_SplFixedArray_fromArray(ph7_context *pCtx,int nArg,ph7_val
 	pSrc = (ph7_hashmap *)apArg[0]->x.pOther;
 	/* php walks the keys FIRST and refuses the whole call before building anything. */
 	if( bPreserve ){
-		for( pNode = pSrc->pFirst ; pNode ; pNode = pPrev ){
+		for( pNode = PH7_HashmapFirst(pSrc) ; pNode ; pNode = pPrev ){
 			pPrev = pNode->pPrev;
 			if( pNode->iType != HASHMAP_INT_NODE || pNode->xKey.iKey < 0 ){
 				return PH7_VmThrowException(pCtx,"InvalidArgumentException",
@@ -9659,7 +9659,7 @@ static int vm_builtin_SplFixedArray_fromArray(ph7_context *pCtx,int nArg,ph7_val
 			if( pNode->xKey.iKey > nMax ){
 				nMax = pNode->xKey.iKey;
 			}
-			if( pNode == pSrc->pFirst && pPrev == 0 ){
+			if( pNode == PH7_HashmapFirst(pSrc) && pPrev == 0 ){
 				break;
 			}
 		}
@@ -9681,7 +9681,7 @@ static int vm_builtin_SplFixedArray_fromArray(ph7_context *pCtx,int nArg,ph7_val
 	}
 	pNew->iRef++;
 	FaResize(pVm,pNew,bPreserve ? nMax + 1 : (sxi64)pSrc->nEntry);
-	for( pNode = pSrc->pFirst ; pNode ; pNode = pPrev ){
+	for( pNode = PH7_HashmapFirst(pSrc) ; pNode ; pNode = pPrev ){
 		ph7_value *pVal = HashmapExtractNodeValue(pNode);
 		pPrev = pNode->pPrev;
 		if( pVal ){
@@ -10188,7 +10188,7 @@ static void SosRewind(ph7_vm *pVm,ph7_class_instance *pThis)
 {
 	ph7_hashmap *pMap = SosMap(pVm,pThis);
 	if( pMap ){
-		pMap->pCur = pMap->pFirst;
+		pMap->pCur = PH7_HashmapFirst(pMap);
 	}
 	PH7_NativeSetAttrInt(pVm,pThis,SOS_I,0);
 }
@@ -10218,7 +10218,7 @@ static sxi32 SosSnapshot(ph7_vm *pVm,ph7_class_instance *pFrom,ph7_value *pOut)
 	if( pMap == 0 ){
 		return SXRET_OK;
 	}
-	pNode = pMap->pFirst;
+	pNode = PH7_HashmapFirst(pMap);
 	for( n = 0 ; n < pMap->nEntry && pNode ; ++n ){
 		ph7_value *pPair = HashmapExtractNodeValue(pNode);
 		if( pPair ){
@@ -10574,7 +10574,7 @@ static int vm_builtin_SplObjectStorage_seek(ph7_context *pCtx,int nArg,ph7_value
 		return PH7_VmThrowException(pCtx,"OutOfBoundsException",
 			"Seek position %qd is out of range",iPos);
 	}
-	pMap->pCur = pMap->pFirst;
+	pMap->pCur = PH7_HashmapFirst(pMap);
 	for( i = 0 ; i < iPos && pMap->pCur ; ++i ){
 		pMap->pCur = pMap->pCur->pPrev;
 	}
@@ -10602,7 +10602,7 @@ static sxi32 SosFillDebug(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut)
 		return SXERR_MEM;
 	}
 	if( pMap ){
-		pNode = pMap->pFirst;
+		pNode = PH7_HashmapFirst(pMap);
 		for( n = 0 ; n < pMap->nEntry && pNode ; ++n ){
 			ph7_value *pPair = HashmapExtractNodeValue(pNode);
 			if( pPair ){
@@ -10672,7 +10672,7 @@ static int vm_builtin_SplObjectStorage_serializeMagic(ph7_context *pCtx,int nArg
 		return PH7_ContextMemoryError(pCtx);
 	}
 	if( pMap ){
-		pNode = pMap->pFirst;
+		pNode = PH7_HashmapFirst(pMap);
 		for( n = 0 ; n < pMap->nEntry && pNode ; ++n ){
 			ph7_value *pPair = HashmapExtractNodeValue(pNode);
 			ph7_value *pObj = SosPart(pPair,"obj");
@@ -11115,7 +11115,7 @@ static sxi32 MitSnapshot(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut)
 	if( pMap == 0 ){
 		return SXRET_OK;
 	}
-	for( pNode = pMap->pFirst, n = 0 ; pNode && n < pMap->nEntry ; ++n, pNode = pNode->pPrev ){
+	for( pNode = PH7_HashmapFirst(pMap), n = 0 ; pNode && n < pMap->nEntry ; ++n, pNode = pNode->pPrev ){
 		ph7_value *pPair = HashmapExtractNodeValue(pNode);
 		if( pPair ){
 			ph7_array_add_elem(pOut,0,pPair);
@@ -11239,7 +11239,7 @@ static int vm_builtin_MultipleIterator_attachIterator(ph7_context *pCtx,int nArg
 			PH7_MemObjToInteger(&sInf);
 		}
 		pMap = SosMap(pVm,pThis);
-		for( pNode = pMap ? pMap->pFirst : 0, n = 0 ; pNode && n < pMap->nEntry ; ++n ){
+		for( pNode = pMap ? PH7_HashmapFirst(pMap) : 0, n = 0 ; pNode && n < pMap->nEntry ; ++n ){
 			ph7_value *pPair = HashmapExtractNodeValue(pNode);
 			ph7_value *pOld = SosPart(pPair,"inf");
 			if( pOld && MitInfoSame(pOld,&sInf) ){

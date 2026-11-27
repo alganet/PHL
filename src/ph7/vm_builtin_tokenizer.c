@@ -2338,7 +2338,7 @@ static int vm_builtin_PhpToken_is(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		/* Insertion order is pFirst then the pPrev chain (rule 12), walked
 		 * directly rather than through the shared loop cursor -- this is the
 		 * CALLER's array and php's iteration does not move its pointer. */
-		for( n = 0, pNode = pMap->pFirst ; pNode && n < pMap->nEntry ;
+		for( n = 0, pNode = PH7_HashmapFirst(pMap) ; pNode && n < pMap->nEntry ;
 			 ++n, pNode = pNode->pPrev ){
 			ph7_value sVal;
 			int iRc;

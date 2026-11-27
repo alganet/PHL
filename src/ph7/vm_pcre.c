@@ -1391,8 +1391,8 @@ static sxi32 PcreReplaceSubject(
 		pSrc = &sA; pDst = &sB;
 		PH7_MemObjInit(pCtx->pVm, &sPat);
 		PH7_MemObjInit(pCtx->pVm, &sRep);
-		pPatNode = pPatMap->pFirst;
-		pRepNode = pRepMap ? pRepMap->pFirst : 0;
+		pPatNode = PH7_HashmapFirst(pPatMap);
+		pRepNode = pRepMap ? PH7_HashmapFirst(pRepMap) : 0;
 		n = pPatMap->nEntry;
 		while( n > 0 ){
 			const char *zPattern, *zRepl;
@@ -1509,7 +1509,7 @@ static int PcreReplaceCommon(ph7_context *pCtx, int nArg, ph7_value **apArg, int
 		}
 		PH7_MemObjInit(pCtx->pVm, &sKey);
 		PH7_MemObjInit(pCtx->pVm, &sVal);
-		pNode = pSubMap ? pSubMap->pFirst : 0;
+		pNode = pSubMap ? PH7_HashmapFirst(pSubMap) : 0;
 		n = pSubMap ? pSubMap->nEntry : 0;
 		while( n > 0 ){
 			const char *zSubject;
@@ -1737,7 +1737,7 @@ static sxi32 PcreCallbackReplaceSubject(
 		SyBlobAppend(&sA, zSubject, (sxu32)nSubLen); /* seed with the subject */
 		pSrc = &sA; pDst = &sB;
 		PH7_MemObjInit(pCtx->pVm, &sPat);
-		pPatNode = pPatMap ? pPatMap->pFirst : 0;
+		pPatNode = pPatMap ? PH7_HashmapFirst(pPatMap) : 0;
 		n = pPatMap ? pPatMap->nEntry : 0;
 		while( n > 0 ){
 			const char *zPattern;
@@ -1832,7 +1832,7 @@ static int PH7_builtin_preg_replace_callback(ph7_context *pCtx, int nArg, ph7_va
 		}
 		PH7_MemObjInit(pCtx->pVm, &sKey);
 		PH7_MemObjInit(pCtx->pVm, &sVal);
-		pNode = pSubMap ? pSubMap->pFirst : 0;
+		pNode = pSubMap ? PH7_HashmapFirst(pSubMap) : 0;
 		n = pSubMap ? pSubMap->nEntry : 0;
 		while( n > 0 ){
 			const char *zSubject;
@@ -1974,7 +1974,7 @@ static int PH7_builtin_preg_grep(ph7_context *pCtx, int nArg, ph7_value **apArg)
 	PH7_MemObjInit(pCtx->pVm, &sKey);
 	PH7_MemObjInit(pCtx->pVm, &sVal);
 	PH7_MemObjInit(pCtx->pVm, &sStr);
-	pNode = pMap ? pMap->pFirst : 0;
+	pNode = pMap ? PH7_HashmapFirst(pMap) : 0;
 	n = pMap ? pMap->nEntry : 0;
 	while( n > 0 ){
 		const char *zSubject;
@@ -2071,7 +2071,7 @@ static int PH7_builtin_preg_replace_callback_array(ph7_context *pCtx, int nArg, 
 	apDeleg[4] = &sCount;
 	apDeleg[5] = &sFlags;
 	pMap = (ph7_hashmap *)apArg[0]->x.pOther;
-	pNode = pMap ? pMap->pFirst : 0;
+	pNode = pMap ? PH7_HashmapFirst(pMap) : 0;
 	n = pMap ? pMap->nEntry : 0;
 	while( n > 0 ){
 		PH7_HashmapExtractNodeKey(pNode, &sPat);

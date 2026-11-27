@@ -250,7 +250,7 @@ PH7_PRIVATE int ph7_hashmap_pop(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		/* Nothing to pop,return NULL */
 		ph7_result_null(pCtx);
 	}else{
-		ph7_hashmap_node *pLast = pMap->pLast;
+		ph7_hashmap_node *pLast = PH7_HashmapLast(pMap);
 		ph7_value *pObj;
 		/* php's array_pop GIVES THE INDEX BACK: when the popped element carries the
 		 * highest auto-assigned int key, nNextFreeElement steps down with it, so the
@@ -275,7 +275,7 @@ PH7_PRIVATE int ph7_hashmap_pop(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			ph7_result_null(pCtx);
 		}
 		/* Reset the cursor */
-		pMap->pCur = pMap->pFirst;
+		pMap->pCur = PH7_HashmapFirst(pMap);
 	}
 	return PH7_OK;
 }
@@ -366,7 +366,7 @@ PH7_PRIVATE int ph7_hashmap_shift(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		/* Empty hashmap,return NULL */
 		ph7_result_null(pCtx);
 	}else{
-		ph7_hashmap_node *pEntry = pMap->pFirst;
+		ph7_hashmap_node *pEntry = PH7_HashmapFirst(pMap);
 		ph7_value *pObj;
 		sxu32 n;
 		pObj = HashmapExtractNodeValue(pEntry);
@@ -380,7 +380,7 @@ PH7_PRIVATE int ph7_hashmap_shift(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		}
 		/* Rehash all int keys */
 		n = pMap->nEntry;
-		pEntry = pMap->pFirst;
+		pEntry = PH7_HashmapFirst(pMap);
 		pMap->iNextIdx = 0;
 	pMap->bIntKeySeen = 0; /* Reset the automatic index */
 		for(;;){
@@ -395,7 +395,7 @@ PH7_PRIVATE int ph7_hashmap_shift(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			n--;
 		}
 		/* Reset the cursor */
-		pMap->pCur = pMap->pFirst;
+		pMap->pCur = PH7_HashmapFirst(pMap);
 	}
 	return PH7_OK;
 }
@@ -448,14 +448,14 @@ PH7_PRIVATE int ph7_hashmap_unshift(ph7_context *pCtx,int nArg,ph7_value **apArg
 	/* Renumber the integer keys in iteration order; a string key keeps its own. */
 	pMap->iNextIdx = 0;
 	pMap->bIntKeySeen = 0;
-	pEntry = pMap->pFirst;
+	pEntry = PH7_HashmapFirst(pMap);
 	for( n = pMap->nEntry ; n > 0 ; --n ){
 		if( pEntry->iType == HASHMAP_INT_NODE ){
 			HashmapRehashIntNode(pEntry);
 		}
 		pEntry = pEntry->pPrev; /* Reverse link */
 	}
-	pMap->pCur = pMap->pFirst;
+	pMap->pCur = PH7_HashmapFirst(pMap);
 	ph7_result_int64(pCtx,(sxi64)pMap->nEntry);
 	return PH7_OK;
 }
@@ -571,7 +571,7 @@ static sxi32 MergeRecWalk(ph7_context *pCtx,ph7_hashmap *pDest,ph7_hashmap *pSrc
 		 * maps by reference count, so guard it the way HashmapMerge does. */
 		return SXRET_OK;
 	}
-	pEntry = pSrc->pFirst;
+	pEntry = PH7_HashmapFirst(pSrc);
 	for( n = pSrc->nEntry ; n > 0 ; --n, pEntry = pEntry->pPrev /* Reverse link */ ){
 		ph7_hashmap_node *pDup = 0;
 		ph7_value *pVal;
@@ -793,7 +793,7 @@ PH7_PRIVATE int ph7_hashmap_end(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	/* Point to the internal representation of the input hashmap (separated: see next()) */
 	pMap = PH7_HashmapCowSeparate(pCtx->pVm,apArg[0]);
 	/* Point to the last node */
-	pMap->pCur = pMap->pLast;
+	pMap->pCur = PH7_HashmapLast(pMap);
 	pMap->bCurOff = 0;
 	/* Return the last node value */
 	HashmapCurrentValue(&(*pCtx),pMap,0);
@@ -824,7 +824,7 @@ PH7_PRIVATE int ph7_hashmap_reset(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	/* Point to the internal representation of the input hashmap (separated: see next()) */
 	pMap = PH7_HashmapCowSeparate(pCtx->pVm,apArg[0]);
 	/* Point to the first node */
-	pMap->pCur = pMap->pFirst;
+	pMap->pCur = PH7_HashmapFirst(pMap);
 	pMap->bCurOff = 0;
 	/* Return the last node value if available */
 	HashmapCurrentValue(&(*pCtx),pMap,0);
@@ -1525,7 +1525,7 @@ PH7_PRIVATE int ph7_hashmap_values(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_OK;
 	}
 	/* Perform the requested operation */
-	pNode = pMap->pFirst;
+	pNode = PH7_HashmapFirst(pMap);
 	for( n = 0 ; n < pMap->nEntry ; ++n ){
 		pObj = HashmapExtractNodeValue(pNode);
 		if( pObj ){
@@ -1601,7 +1601,7 @@ PH7_PRIVATE int ph7_hashmap_keys(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		bStrict = ph7_value_to_bool(apArg[2]);
 	}
 	/* Perform the requested operation */
-	pNode = pMap->pFirst;
+	pNode = PH7_HashmapFirst(pMap);
 	PH7_MemObjInit(pMap->pVm,&sVal);
 	for( n = 0 ; n < pMap->nEntry ; ++n ){
 		if( pNode->iType == HASHMAP_INT_NODE ){
@@ -1836,7 +1836,7 @@ PH7_PRIVATE int ph7_hashmap_slice(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_OK;
 	}
 	/* Point to the desired entry */
-	pCur = pSrc->pFirst;
+	pCur = PH7_HashmapFirst(pSrc);
 	for(;;){
 		if( iOfft < 1 ){
 			break;
@@ -1876,7 +1876,7 @@ PH7_PRIVATE void PH7_HashmapMoveLastAfter(ph7_hashmap *pMap,ph7_hashmap_node *pA
 {
 	ph7_hashmap_node *pNode;
 	ph7_hashmap_node *pOldNext;
-	pNode = pMap->pLast;
+	pNode = PH7_HashmapLast(pMap);
 	if( pNode == 0 ){
 		return;
 	}
@@ -1889,8 +1889,8 @@ PH7_PRIVATE void PH7_HashmapMoveLastAfter(ph7_hashmap *pMap,ph7_hashmap_node *pA
 		return;
 	}
 	/* Unlink pNode from the end of the list */
-	pMap->pLast = pNode->pNext;
-	pMap->pLast->pPrev = 0;
+	pMap->pTail = pNode->pNext;
+	PH7_HashmapLast(pMap)->pPrev = 0;
 	if( pMap->pActiveSteps ){
 		/* The append re-armed a by-reference walk parked past the end onto this
 		 * node (the worklist rule); moved in ahead of the element that walk stands
@@ -1907,11 +1907,11 @@ PH7_PRIVATE void PH7_HashmapMoveLastAfter(ph7_hashmap *pMap,ph7_hashmap_node *pA
 	if( pAfter == 0 ){
 		/* Insert at the very beginning, before pFirst */
 		pNode->pNext = 0;
-		pNode->pPrev = pMap->pFirst;
-		if( pMap->pFirst ){
-			pMap->pFirst->pNext = pNode;
+		pNode->pPrev = PH7_HashmapFirst(pMap);
+		if( PH7_HashmapFirst(pMap) ){
+			PH7_HashmapFirst(pMap)->pNext = pNode;
 		}
-		pMap->pFirst = pNode;
+		pMap->pHead = pNode;
 	}else{
 		pOldNext = pAfter->pPrev;
 		pNode->pPrev = pOldNext;
@@ -1920,7 +1920,7 @@ PH7_PRIVATE void PH7_HashmapMoveLastAfter(ph7_hashmap *pMap,ph7_hashmap_node *pA
 		if( pOldNext ){
 			pOldNext->pNext = pNode;
 		}else{
-			pMap->pLast = pNode;
+			pMap->pTail = pNode;
 		}
 	}
 }
@@ -1957,7 +1957,7 @@ PH7_PRIVATE void PH7_HashmapMoveLastAfter(ph7_hashmap *pMap,ph7_hashmap_node *pA
  */
 static void SpliceRenumber(ph7_hashmap *pSrc)
 {
-	ph7_hashmap_node *pEntry = pSrc->pFirst;
+	ph7_hashmap_node *pEntry = PH7_HashmapFirst(pSrc);
 	sxu32 n = pSrc->nEntry;
 	pSrc->iNextIdx = 0;
 	while( n > 0 ){
@@ -1967,7 +1967,7 @@ static void SpliceRenumber(ph7_hashmap *pSrc)
 		pEntry = pEntry->pPrev; /* Reverse link */
 		n--;
 	}
-	pSrc->pCur = pSrc->pFirst;
+	pSrc->pCur = PH7_HashmapFirst(pSrc);
 }
 PH7_PRIVATE int ph7_hashmap_splice(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
@@ -2047,20 +2047,20 @@ PH7_PRIVATE int ph7_hashmap_splice(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		}
 		if( pRep ){
 			/* Reset the loop cursor */
-			pRep->pCur = pRep->pFirst;
+			pRep->pCur = PH7_HashmapFirst(pRep);
 		}
 	}
 	/* No early return for the nothing-to-do case: php reindexes the input
 	 * array's integer keys on EVERY splice, even a no-op one. */
 	/* Navigate to the offset position */
-	pCur = pSrc->pFirst;
+	pCur = PH7_HashmapFirst(pSrc);
 	for( i = 0 ; i < iOfft && pCur ; i++ ){
 		pCur = pCur->pPrev; /* Reverse link */
 	}
 	/* Save the node just before the splice range as the insertion anchor.
 	 * pCur->pNext is the backward link (previous node in iteration order).
 	 * If pCur is NULL (offset == nEntry), the anchor is the last node. */
-	pInsertAfter = (pCur != 0) ? pCur->pNext : pSrc->pLast;
+	pInsertAfter = (pCur != 0) ? pCur->pNext : PH7_HashmapLast(pSrc);
 	/* Remove nodes in the splice range and copy them to the result array: a
 	 * string key goes with its element, an integer one is renumbered from 0
 	 * (php's array_splice(["x"=>1,5=>2],0,2) answers ["x"=>1,0=>2]) */
@@ -2094,7 +2094,7 @@ PH7_PRIVATE int ph7_hashmap_splice(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		}
 		if( bDrop ){
 			ph7_vm *pVm = pCtx->pVm;
-			PH7_HashmapUnlinkNode(pMap->pLast,TRUE);
+			PH7_HashmapUnlinkNode(PH7_HashmapLast(pMap),TRUE);
 			if( pVm->pFencedExc ){
 				ph7_class_instance *pNew = pVm->pFencedExc;
 				pVm->pFencedExc = 0;
@@ -2150,8 +2150,8 @@ PH7_PRIVATE int ph7_hashmap_splice(ph7_context *pCtx,int nArg,ph7_value **apArg)
 					sSafeVal = *pRvalue;
 					rc = HashmapInsert(pSrc,0,&sSafeVal);
 				}
-				if( rc == SXRET_OK && pSrc->pLast != 0 ){
-					pNewNode = pSrc->pLast;
+				if( rc == SXRET_OK && PH7_HashmapLast(pSrc) != 0 ){
+					pNewNode = PH7_HashmapLast(pSrc);
 					PH7_HashmapMoveLastAfter(pSrc,pInsertAfter);
 					pInsertAfter = pNewNode;
 				}
@@ -2271,7 +2271,7 @@ PH7_PRIVATE int ph7_hashmap_search(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	/* Perform a linear search since we cannot sort the hashmap based on values */
 	PH7_MemObjInit(pMap->pVm,&sVal);
 	PH7_MemObjInit(pMap->pVm,&sNeedle);
-	pEntry = pMap->pFirst;
+	pEntry = PH7_HashmapFirst(pMap);
 	n = pMap->nEntry;
 	for(;;){
 		if( !n ){
@@ -2382,7 +2382,7 @@ PH7_PRIVATE int ph7_hashmap_diff(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_value sSearch;
 		int bFound = 0;
 		PH7_MemObjInit(pCtx->pVm,&sSearch);   /* seeded: cl proves no write through the render below */
-		pVal = pSrc->nEntry ? HashmapExtractNodeValue(pSrc->pFirst) : 0;
+		pVal = pSrc->nEntry ? HashmapExtractNodeValue(PH7_HashmapFirst(pSrc)) : 0;
 		if( pVal ){
 			rc = HashmapDiffRender(pVal,&sSearch);
 			if( rc != SXRET_OK ){
@@ -2403,7 +2403,7 @@ PH7_PRIVATE int ph7_hashmap_diff(ph7_context *pCtx,int nArg,ph7_value **apArg)
 				continue;
 			}
 			pMap = (ph7_hashmap *)apArg[i]->x.pOther;
-			pEntry = pMap->pFirst;
+			pEntry = PH7_HashmapFirst(pMap);
 			for( n = pMap->nEntry ; n > 0 && pEntry ; n-- , pEntry = pEntry->pPrev ){
 				ph7_value *pOther = HashmapExtractNodeValue(pEntry);
 				if( pOther == 0 ){
@@ -2470,7 +2470,7 @@ PH7_PRIVATE int ph7_hashmap_diff(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		rc = SXRET_OK;
 		for( i = 1 ; i < nArg && rc == SXRET_OK ; i++ ){
 			ph7_hashmap *pMap = (ph7_hashmap *)apArg[i]->x.pOther;
-			pEntry = pMap->pFirst;
+			pEntry = PH7_HashmapFirst(pMap);
 			for( n = pMap->nEntry ; n > 0 && pEntry ; n-- , pEntry = pEntry->pPrev ){
 				ph7_value *pOther = HashmapExtractNodeValue(pEntry);
 				if( pOther == 0 ){
@@ -2505,7 +2505,7 @@ PH7_PRIVATE int ph7_hashmap_diff(ph7_context *pCtx,int nArg,ph7_value **apArg)
 				SyHashInsert(&hExclude,(const void *)zKey,aAll[2*k+1],0);
 			}
 		}
-		pEntry = pSrc->pFirst;
+		pEntry = PH7_HashmapFirst(pSrc);
 		for( n = pSrc->nEntry ; n > 0 && pEntry ; n-- , pEntry = pEntry->pPrev ){
 			pVal = HashmapExtractNodeValue(pEntry);
 			if( pVal == 0 ){
@@ -2842,7 +2842,7 @@ static int HashmapUVariant(
 	if( iKeyRule == HASHMAP_UVAR_KEY_EXACT ){
 		/* php's key-hash pair: no list, no sort, $array1 in its own order. */
 		ph7_hashmap *pSrc = (ph7_hashmap *)apArg[0]->x.pOther;
-		ph7_hashmap_node *pEntry = pSrc->pFirst;
+		ph7_hashmap_node *pEntry = PH7_HashmapFirst(pSrc);
 		sxu32 n = pSrc->nEntry;
 		while( n > 0 && pEntry ){
 			int bDrop = 0;
@@ -2930,7 +2930,7 @@ static int HashmapUVariant(
 					return PH7_OK;
 				}
 				j = 0;
-				for( pNode = pMap->pFirst ; pNode && j < n ; pNode = pNode->pPrev ){
+				for( pNode = PH7_HashmapFirst(pMap) ; pNode && j < n ; pNode = pNode->pPrev ){
 					aList[i].aEnt[j].pNode = pNode;
 					aList[i].aEnt[j].nOrd = j;
 					j++;
@@ -3160,7 +3160,7 @@ uvar_done:
 			/* php answers in $array1's own order, which is the order the drop
 			 * flags are indexed in. */
 			j = 0;
-			for( pNode = aList[0].pMap->pFirst ; pNode && j < aList[0].nEntry ; pNode = pNode->pPrev ){
+			for( pNode = PH7_HashmapFirst(aList[0].pMap) ; pNode && j < aList[0].nEntry ; pNode = pNode->pPrev ){
 				if( aKeep[j] ){
 					HashmapInsertNode((ph7_hashmap *)pArray->x.pOther,pNode,TRUE);
 				}
@@ -3268,7 +3268,7 @@ PH7_PRIVATE int ph7_hashmap_diff_assoc(ph7_context *pCtx,int nArg,ph7_value **ap
 	/* Point to the internal representation of the source hashmap */
 	pSrc = (ph7_hashmap *)apArg[0]->x.pOther;
 	/* Perform the diff */
-	pEntry = pSrc->pFirst;
+	pEntry = PH7_HashmapFirst(pSrc);
 	n = pSrc->nEntry;
 	pN1 = pN2 = 0;
 	for(;;){
@@ -3416,7 +3416,7 @@ PH7_PRIVATE int ph7_hashmap_diff_key(ph7_context *pCtx,int nArg,ph7_value **apAr
 	/* Point to the internal representation of the main hashmap */
 	pSrc = (ph7_hashmap *)apArg[0]->x.pOther;
 	/* Perfrom the diff */
-	pEntry = pSrc->pFirst;
+	pEntry = PH7_HashmapFirst(pSrc);
 	n = pSrc->nEntry;
 	for(;;){
 		if( n < 1 ){
@@ -3541,7 +3541,7 @@ PH7_PRIVATE int ph7_hashmap_intersect_assoc(ph7_context *pCtx,int nArg,ph7_value
 	/* Point to the internal representation of the source hashmap */
 	pSrc = (ph7_hashmap *)apArg[0]->x.pOther;
 	/* Perform the intersection */
-	pEntry = pSrc->pFirst;
+	pEntry = PH7_HashmapFirst(pSrc);
 	n = pSrc->nEntry;
 	pN1 = pN2 = 0; /* cc warning */
 	for(;;){
@@ -3656,7 +3656,7 @@ PH7_PRIVATE int ph7_hashmap_intersect_key(ph7_context *pCtx,int nArg,ph7_value *
 	/* Point to the internal representation of the main hashmap */
 	pSrc = (ph7_hashmap *)apArg[0]->x.pOther;
 	/* Perform the intersection */
-	pEntry = pSrc->pFirst;
+	pEntry = PH7_HashmapFirst(pSrc);
 	n = pSrc->nEntry;
 	for(;;){
 		if( n < 1 ){
@@ -3973,7 +3973,7 @@ PH7_PRIVATE int ph7_hashmap_fill_keys(ph7_context *pCtx,int nArg,ph7_value **apA
 	 * __toString() throws php's Error (PHL keyed it under the literal "Object").
 	 * The resulting string then re-normalises the usual way, which is what turns
 	 * `true` into the index 1. */
-	pEntry = pSrc->pFirst;
+	pEntry = PH7_HashmapFirst(pSrc);
 	for( n = 0 ; n < pSrc->nEntry ; n++ ){
 		ph7_value *pKey = HashmapExtractNodeValue(pEntry);
 		if( pKey == 0 || (pKey->iFlags & (MEMOBJ_INT|MEMOBJ_REAL|MEMOBJ_STRING)) == MEMOBJ_INT
@@ -4062,8 +4062,8 @@ PH7_PRIVATE int ph7_hashmap_combine(ph7_context *pCtx,int nArg,ph7_value **apArg
 		return PH7_OK;
 	}
 	/* Perform the requested operation */
-	pKe = pKey->pFirst;
-	pVe = pValue->pFirst;
+	pKe = PH7_HashmapFirst(pKey);
+	pVe = PH7_HashmapFirst(pValue);
 	for( n = 0 ; n < pKey->nEntry ; n++ ){
 		ph7_value *pKeyVal = HashmapExtractNodeValue(pKe);
 		ph7_value *pValVal = HashmapExtractNodeValue(pVe);
@@ -4151,7 +4151,7 @@ PH7_PRIVATE int ph7_hashmap_reverse(ph7_context *pCtx,int nArg,ph7_value **apArg
 		return PH7_OK;
 	}
 	/* Perform the requested operation */
-	pEntry = pSrc->pLast;
+	pEntry = PH7_HashmapLast(pSrc);
 	for( n = 0 ; n < pSrc->nEntry ; n++ ){
 		/* String keys are always preserved; preserve_keys only affects int keys */
 		int bKeep = (pEntry->iType == HASHMAP_INT_NODE) ? bPreserve : TRUE;
@@ -4238,7 +4238,7 @@ PH7_PRIVATE int ph7_hashmap_unique(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			return PH7_OK;
 		}
 		PH7_MemObjInitFromBool(pCtx->pVm,&sMark,1);
-		pEntry = pSrc->pFirst;
+		pEntry = PH7_HashmapFirst(pSrc);
 		for( n = 0 ; n < pSrc->nEntry ; n++ ){
 			pNeedle = HashmapExtractNodeValue(pEntry);
 			if( pNeedle ){
@@ -4268,7 +4268,7 @@ PH7_PRIVATE int ph7_hashmap_unique(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			return PH7_ContextMemoryError(pCtx);
 		}
 		aDrop = (unsigned char *)&aEnt[pSrc->nEntry];
-		pEntry = pSrc->pFirst;
+		pEntry = PH7_HashmapFirst(pSrc);
 		for( n = 0 ; n < pSrc->nEntry ; n++ ){
 			aEnt[n].pNode = pEntry;
 			aEnt[n].nOrd = n;
@@ -4287,7 +4287,7 @@ PH7_PRIVATE int ph7_hashmap_unique(ph7_context *pCtx,int nArg,ph7_value **apArg)
 				aDrop[aEnt[k].nOrd] = 1;
 			}
 		}
-		pEntry = pSrc->pFirst;
+		pEntry = PH7_HashmapFirst(pSrc);
 		for( n = 0 ; n < pSrc->nEntry ; n++ ){
 			if( !aDrop[n] ){
 				HashmapInsertNode((ph7_hashmap *)pArray->x.pOther,pEntry,TRUE);
@@ -4353,7 +4353,7 @@ PH7_PRIVATE int ph7_hashmap_flip(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_OK;
 	}
 	/* Start processing */
-	pEntry = pSrc->pFirst;
+	pEntry = PH7_HashmapFirst(pSrc);
 	for( n = 0 ; n < pSrc->nEntry ; n++ ){
 		/* Extract the node value (will become a key in the result) */
 		pKey = HashmapExtractNodeValue(pEntry);
@@ -4439,7 +4439,7 @@ static void HashmapArithFold(ph7_context *pCtx,ph7_hashmap *pMap,int bProduct)
 	double dAcc = 0;                 /* ... and after it is set */
 	int bReal = 0;
 	sxu32 n;
-	pEntry = pMap->pFirst;
+	pEntry = PH7_HashmapFirst(pMap);
 	for( n = 0 ; n < pMap->nEntry ; n++, pEntry = pEntry->pPrev /* Reverse link */ ){
 		sxi64 iVal = 0;
 		double dVal = 0;
@@ -4750,7 +4750,7 @@ static int HashmapMinMax(ph7_context *pCtx,int nArg,ph7_value **apArg,int bMax)
 				zName
 				);
 		}
-		pEntry = pMap->pFirst;
+		pEntry = PH7_HashmapFirst(pMap);
 		pBest = HashmapExtractNodeValue(pEntry);
 		for( n = 1, pEntry = pEntry->pPrev /* Reverse link */ ;
 		     n < pMap->nEntry ; n++, pEntry = pEntry->pPrev ){
@@ -4901,14 +4901,14 @@ PH7_PRIVATE int ph7_hashmap_rand(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		 * BEFORE the one it drew, for every draw in the upper half of the array. */
 		if( nEntry > pMap->nEntry / 2 ){
 			sxu32 nBack = pMap->nEntry - 1 - nEntry;
-			pNode = pMap->pLast;
+			pNode = PH7_HashmapLast(pMap);
 			while( nBack > 0 ){
 				pNode = pNode->pNext; /* Reverse link */
 				nBack--;
 			}
 		}else{
 			sxu32 nFwd = nEntry;
-			pNode = pMap->pFirst;
+			pNode = PH7_HashmapFirst(pMap);
 			while( nFwd > 0 ){
 				pNode = pNode->pPrev; /* Reverse link */
 				nFwd--;
@@ -4963,7 +4963,7 @@ PH7_PRIVATE int ph7_hashmap_rand(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		pDest = (ph7_hashmap *)pArray->x.pOther;
 		PH7_MemObjInit(pDest->pVm,&sKey);
 		n = 0;
-		for( pNode = pMap->pFirst ; pNode ; pNode = pNode->pPrev, ++n ){
+		for( pNode = PH7_HashmapFirst(pMap) ; pNode ; pNode = pNode->pPrev, ++n ){
 			if( (aPick[n] != 0) == !bNegate ){
 				PH7_HashmapExtractNodeKey(pNode,&sKey);
 				PH7_HashmapInsert(pDest,0/* Automatic index assign*/,&sKey);
@@ -5095,7 +5095,7 @@ PH7_PRIVATE int ph7_hashmap_chunk(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		bPreserve = ph7_value_to_bool(apArg[2]);
 	}
 	/* Start processing */
-	pEntry = pMap->pFirst;
+	pEntry = PH7_HashmapFirst(pMap);
 	nChunk = 0;
 	pChunk = 0;
 	n = pMap->nEntry;
@@ -5398,7 +5398,7 @@ static sxi32 ReplaceRecWalk(ph7_context *pCtx,ph7_hashmap *pDest,ph7_hashmap *pS
 		/* Replacing a table with itself changes nothing. */
 		return SXRET_OK;
 	}
-	pEntry = pSrc->pFirst;
+	pEntry = PH7_HashmapFirst(pSrc);
 	for( n = pSrc->nEntry ; n > 0 ; --n, pEntry = pEntry->pPrev /* Reverse link */ ){
 		ph7_hashmap_node *pDup = 0;
 		ph7_value *pVal = HashmapExtractNodeValue(pEntry);
@@ -5572,7 +5572,7 @@ PH7_PRIVATE int ph7_hashmap_filter(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Point to the internal representation of the input hashmap */
 	pMap = (ph7_hashmap *)apArg[0]->x.pOther;
-	pEntry = pMap->pFirst;
+	pEntry = PH7_HashmapFirst(pMap);
 	PH7_MemObjInit(pMap->pVm,&sResult);
 	sResult.nIdx = SXU32_HIGH; /* Mark as constant */
 	PH7_MemObjInit(pMap->pVm,&sKey);
@@ -5710,7 +5710,7 @@ PH7_PRIVATE int ph7_hashmap_map(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( nArg == 2 ){
 		/* Single-array mode: keys are preserved (PHP semantics). */
 		pMap = (ph7_hashmap *)apArg[1]->x.pOther;
-		pEntry = pMap->pFirst;
+		pEntry = PH7_HashmapFirst(pMap);
 		for( n = 0 ; n < pMap->nEntry ; n++ ){
 			/* Extract the node value */
 			pValue = HashmapExtractNodeValue(pEntry);
@@ -5762,7 +5762,7 @@ PH7_PRIVATE int ph7_hashmap_map(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		sNull.nIdx = SXU32_HIGH;
 		for( i = 0 ; i < nArrays ; i++ ){
 			pMap = (ph7_hashmap *)apArg[i+1]->x.pOther;
-			apCur[i] = pMap->pFirst;
+			apCur[i] = PH7_HashmapFirst(pMap);
 			if( pMap->nEntry > nMax ){
 				nMax = pMap->nEntry;
 			}
@@ -5885,7 +5885,7 @@ PH7_PRIVATE int ph7_hashmap_reduce(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		PH7_MemObjLoad(apArg[2],&sResult);
 	}
 	/* Perform the requested operation */
-	pEntry = pMap->pFirst;
+	pEntry = PH7_HashmapFirst(pMap);
 	for( n = 0 ; n < pMap->nEntry ; n++ ){
 		/* Extract the node value */
 		pValue = HashmapExtractNodeValue(pEntry);
@@ -6471,7 +6471,7 @@ PH7_PRIVATE int ph7_hashmap_walk_recursive(ph7_context *pCtx,int nArg,ph7_value 
  */
 PH7_PRIVATE int PH7_HashmapIsList(ph7_hashmap *pMap)
 {
-	ph7_hashmap_node *pNode = pMap->pFirst;
+	ph7_hashmap_node *pNode = PH7_HashmapFirst(pMap);
 	sxi64 iExpect = 0;
 	sxu32 n;
 	for( n = 0 ; n < pMap->nEntry ; ++n ){
@@ -6533,7 +6533,7 @@ static int HashmapFirstLast(ph7_context *pCtx,int nArg,ph7_value **apArg,int bLa
 			);
 	}
 	pMap = (ph7_hashmap *)apArg[0]->x.pOther;
-	pNode = bLast ? pMap->pLast : pMap->pFirst;
+	pNode = bLast ? PH7_HashmapLast(pMap) : PH7_HashmapFirst(pMap);
 	if( pNode == 0 ){
 		/* Empty array: PHP returns NULL */
 		ph7_result_null(pCtx);
@@ -6584,7 +6584,7 @@ static int HashmapKeyFirstLast(ph7_context *pCtx,int nArg,ph7_value **apArg,int 
 			);
 	}
 	pMap = (ph7_hashmap *)apArg[0]->x.pOther;
-	pNode = bLast ? pMap->pLast : pMap->pFirst;
+	pNode = bLast ? PH7_HashmapLast(pMap) : PH7_HashmapFirst(pMap);
 	if( pNode == 0 ){
 		/* Empty array: PHP returns NULL */
 		ph7_result_null(pCtx);
@@ -6785,7 +6785,7 @@ PH7_PRIVATE int ph7_hashmap_column(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	bWantIdx = (nArg > 2 && !ph7_value_is_null(apArg[2]));
 	PH7_MemObjInit(pCtx->pVm,&sColTmp);
 	PH7_MemObjInit(pCtx->pVm,&sIdxTmp);
-	pNode = pMap->pFirst;
+	pNode = PH7_HashmapFirst(pMap);
 	for( n = 0 ; n < pMap->nEntry ; ++n ){
 		pRow = HashmapExtractNodeValue(pNode);
 		pNode = pNode->pPrev; /* Advance now so 'continue' is safe */
@@ -6904,7 +6904,7 @@ static sxi32 HashmapCallbackSearch(
 		if( rcCb != PH7_OK ){ return rcCb; }
 	}
 	pMap = (ph7_hashmap *)apArg[0]->x.pOther;
-	pEntry = pMap->pFirst;
+	pEntry = PH7_HashmapFirst(pMap);
 	PH7_MemObjInit(pMap->pVm,&sKey);
 	sKey.nIdx = SXU32_HIGH;    /* Mark as constant */
 	PH7_MemObjInit(pMap->pVm,&sResult);
@@ -7062,7 +7062,7 @@ PH7_PRIVATE int ph7_iterator_to_array(ph7_context *pCtx, int nArg, ph7_value **a
 	if( ph7_value_is_array(apArg[0]) ){
 		/* PHP 8.2 accepts a plain array: copy it (preserving or renumbering keys). */
 		ph7_hashmap *pMap = (ph7_hashmap *)apArg[0]->x.pOther;
-		ph7_hashmap_node *pEntry = pMap->pFirst;
+		ph7_hashmap_node *pEntry = PH7_HashmapFirst(pMap);
 		sxu32 n;
 		for( n = 0 ; n < pMap->nEntry ; n++ ){
 			ph7_value sKey, *pVal;
@@ -7126,7 +7126,7 @@ static sxi32 IterApplyStep(ph7_vm *pVm, ph7_value *pKey, ph7_value *pValue, void
 	SySetInit(&aArg,&pVm->sAllocator,sizeof(ph7_value *));
 	if( p->pArgsArray && (p->pArgsArray->iFlags & MEMOBJ_HASHMAP) ){
 		ph7_hashmap *pMap = (ph7_hashmap *)p->pArgsArray->x.pOther;
-		ph7_hashmap_node *pEntry = pMap->pFirst;
+		ph7_hashmap_node *pEntry = PH7_HashmapFirst(pMap);
 		sxu32 n;
 		for( n = 0 ; n < pMap->nEntry ; n++ ){
 			ph7_value *pVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pEntry->nValIdx);

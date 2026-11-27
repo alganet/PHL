@@ -56,7 +56,7 @@ static sxu32 VmCountNamedVariadicArgs(ph7_vm *pVm, VmFrame *pFrame)
 	pObj = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,aSlot[nFormal-1].nIdx);
 	if( pObj && (pObj->iFlags & MEMOBJ_HASHMAP) ){
 		ph7_hashmap *pMap = (ph7_hashmap *)pObj->x.pOther;
-		ph7_hashmap_node *pNode = pMap->pFirst;
+		ph7_hashmap_node *pNode = PH7_HashmapFirst(pMap);
 		sxu32 i;
 		for( i = 0; i < pMap->nEntry && pNode; ++i ){
 			if( pNode->iType == HASHMAP_BLOB_NODE ){
@@ -252,7 +252,7 @@ PH7_PRIVATE void PH7_VmFrameActualArgs(ph7_vm *pVm,VmFrame *pFrame,ph7_value *pA
 				pObj = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,aSlot[nHead].nIdx);
 				if( pObj && (pObj->iFlags & MEMOBJ_HASHMAP) ){
 					ph7_hashmap *pMap = (ph7_hashmap *)pObj->x.pOther;
-					ph7_hashmap_node *pNode = pMap->pFirst;
+					ph7_hashmap_node *pNode = PH7_HashmapFirst(pMap);
 					sxu32 i;
 					for( i = 0; i < pMap->nEntry && pNode; ++i ){
 						/* php excludes NAMED arguments absorbed into the variadic
@@ -288,7 +288,7 @@ PH7_PRIVATE void PH7_VmFrameActualArgs(ph7_vm *pVm,VmFrame *pFrame,ph7_value *pA
 			pObj = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,aSlot[nHead].nIdx);
 			if( pObj && (pObj->iFlags & MEMOBJ_HASHMAP) ){
 				ph7_hashmap *pMap = (ph7_hashmap *)pObj->x.pOther;
-				ph7_hashmap_node *pNode = pMap->pFirst;
+				ph7_hashmap_node *pNode = PH7_HashmapFirst(pMap);
 				sxu32 i;
 				for( i = 0; i < pMap->nEntry && pNode; ++i ){
 					if( pNode->iType == HASHMAP_BLOB_NODE ){

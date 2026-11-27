@@ -575,7 +575,7 @@ PH7_PRIVATE int PH7_builtin_substr_replace(ph7_context *pCtx,int nArg,ph7_value 
 		if( ph7_value_is_array(apArg[1]) ){
 			PH7_MemObjStore(apArg[1],&sReplCopy);
 			sRep.pReplCopy = &sReplCopy;
-			sRep.pReplNode = ((ph7_hashmap *)sReplCopy.x.pOther)->pFirst;
+			sRep.pReplNode = PH7_HashmapFirst(((ph7_hashmap *)sReplCopy.x.pOther));
 		}else{
 			sRep.zRepl = zRepl;
 			sRep.nRepl = nRepl;
@@ -640,8 +640,8 @@ PH7_PRIVATE int PH7_builtin_substr_replace(ph7_context *pCtx,int nArg,ph7_value 
 		ph7_hashmap *pMap = (ph7_hashmap *)apArg[1]->x.pOther;
 		zRepl = "";
 		nRepl = 0;
-		if( pMap->pFirst ){
-			ph7_value *pVal = (ph7_value *)PH7_MemObjAt(&pCtx->pVm->aMemObj,pMap->pFirst->nValIdx);
+		if( PH7_HashmapFirst(pMap) ){
+			ph7_value *pVal = (ph7_value *)PH7_MemObjAt(&pCtx->pVm->aMemObj,PH7_HashmapFirst(pMap)->nValIdx);
 			if( pVal ){
 				/* Read through a COPY: the cast would otherwise retype the
 				 * caller's element in place (`$b = [0]` came back holding "0"). */

@@ -1244,7 +1244,7 @@ PH7_PRIVATE sxi32 PH7_MemObjToObject(ph7_value *pObj)
 			 * that needs the element's own slot, which the walker's temporaries
 			 * do not carry. Every other element is copied as before. */
 			ph7_hashmap *pMap = (ph7_hashmap *)pObj->x.pOther;
-			ph7_hashmap_node *pNode = pMap->pFirst;
+			ph7_hashmap_node *pNode = PH7_HashmapFirst(pMap);
 			sxu32 n = pMap->nEntry;
 			struct VmObjCastData sData;
 			sData.pVm = pVm;

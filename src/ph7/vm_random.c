@@ -410,7 +410,7 @@ static ph7_value * RandEngineState(ph7_context *pCtx,ph7_value *pData,const char
 	}
 	pMap = (ph7_hashmap *)pMembers->x.pOther;
 	if( pMap->nEntry > 0 ){
-		RandBadMember(pCtx,zClass,pMap->pFirst,0);
+		RandBadMember(pCtx,zClass,PH7_HashmapFirst(pMap),0);
 		return 0;
 	}
 	pState = RandArrayAt(pData,1);
@@ -1855,7 +1855,7 @@ static int vm_builtin_Randomizer_shuffleArray(ph7_context *pCtx,int nArg,ph7_val
 		pNow = (apArg[0]->iFlags & MEMOBJ_HASHMAP) != 0
 			? (ph7_hashmap *)apArg[0]->x.pOther : 0;
 		nNow = 0;
-		for( pNode = pNow ? pNow->pFirst : 0 ; pNode && nNow < nVal ; pNode = pNode->pPrev ){
+		for( pNode = pNow ? PH7_HashmapFirst(pNow) : 0 ; pNode && nNow < nVal ; pNode = pNode->pPrev ){
 			apNode[nNow++] = pNode;
 		}
 		if( nNow == nVal ){
@@ -2007,7 +2007,7 @@ static int vm_builtin_Randomizer_pickArrayKeys(ph7_context *pCtx,int nArg,ph7_va
 	pDest = (ph7_hashmap *)pOut->x.pOther;
 	PH7_MemObjInit(pCtx->pVm,&sKey);
 	n = 0;
-	for( pNode = pMap->pFirst ; pNode && n < nAvail ; pNode = pNode->pPrev, ++n ){
+	for( pNode = PH7_HashmapFirst(pMap) ; pNode && n < nAvail ; pNode = pNode->pPrev, ++n ){
 		if( (aPick[n] != 0) == !bNegate ){
 			PH7_HashmapExtractNodeKey(pNode,&sKey);
 			PH7_HashmapInsert(pDest,0,&sKey);
@@ -2065,7 +2065,7 @@ static int vm_builtin_Randomizer_unserialize(ph7_context *pCtx,int nArg,ph7_valu
 		return RandBadSerialization(pCtx,RAND_RANDOMIZER);
 	}
 	pMap = (ph7_hashmap *)pProps->x.pOther;
-	pNode = pMap->pFirst;
+	pNode = PH7_HashmapFirst(pMap);
 	for( n = 0 ; n < pMap->nEntry && pNode ; ++n, pNode = pNode->pPrev ){
 		if( pNode->iType == HASHMAP_INT_NODE
 		 || SyBlobLength(&pNode->xKey.sKey) != sizeof(RAND_ENGINE_SLOT)-1

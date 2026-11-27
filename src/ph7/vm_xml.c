@@ -805,7 +805,7 @@ static void XmlSaxCharacters(void *pUser,const xmlChar *zCh,int nLen)
 			/* Not directly after an open: append to a trailing cdata row of the
 			 * SAME run, else start a new row tagged with the enclosing element. */
 			ph7_hashmap *pData = (ph7_hashmap *)p->pStructData->x.pOther;
-			ph7_hashmap_node *pLast = pData ? pData->pLast : 0;
+			ph7_hashmap_node *pLast = pData ? PH7_HashmapLast(pData) : 0;
 			int bAppended = 0;
 			if( pLast ){
 				ph7_value sLastRow;

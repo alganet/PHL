@@ -2522,7 +2522,7 @@ static int FvArrayHandler(ph7_context *pCtx,ph7_value *pInput,int nArg,ph7_value
 		sxu32 n;
 		if( pOut==0 ){ ph7_result_bool(pCtx,0); return PH7_OK; }
 		pMap = (ph7_hashmap *)pSpec->x.pOther;
-		pNode = pMap->pFirst;
+		pNode = PH7_HashmapFirst(pMap);
 		for( n = 0 ; n < pMap->nEntry && pNode ; ++n, pNode = pNode->pPrev ){
 			ph7_value sKey, sElem, *pSrc, *pRes;
 			const char *zKey; int nKey;
@@ -5881,7 +5881,7 @@ static ph7_hashmap * ParseStrDescend(ph7_context *pCtx,ph7_hashmap *pMap,
 			return 0;
 		}
 	}else{
-		pNode = pMap->pLast;   /* the append just made */
+		pNode = PH7_HashmapLast(pMap);   /* the append just made */
 	}
 	pSlot = pNode ? HashmapExtractNodeValue(pNode) : 0;
 	return (pSlot && (pSlot->iFlags & MEMOBJ_HASHMAP)) ? (ph7_hashmap *)pSlot->x.pOther : 0;
@@ -6493,7 +6493,7 @@ static int HttpQueryWalk(http_query_state *p,ph7_value *pData,
 		HttpQueryWalkObject(p,(ph7_class_instance *)pWalked,zKeyPrefix,nKeyPrefix,&sFrame);
 	}else{
 		ph7_hashmap *pMap = (ph7_hashmap *)pWalked;
-		ph7_hashmap_node *pNode = pMap->pFirst;
+		ph7_hashmap_node *pNode = PH7_HashmapFirst(pMap);
 		ph7_value sValue;
 		sxu32 n = pMap->nEntry;
 		PH7_MemObjInit(pMap->pVm,&sValue);

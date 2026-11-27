@@ -1721,7 +1721,7 @@ static void GbAddKeys(ph7_context *pCtx,ph7_value *pOut,ph7_value *pSection,int 
 	}
 	pMap = (ph7_hashmap *)pSection->x.pOther;
 	PH7_MemObjInit(pCtx->pVm,&sKey);
-	for( pNode = pMap->pFirst, n = 0 ; n < pMap->nEntry ; pNode = pNode->pPrev, ++n ){
+	for( pNode = PH7_HashmapFirst(pMap), n = 0 ; n < pMap->nEntry ; pNode = pNode->pPrev, ++n ){
 		const char *zKey;
 		int nKey,i;
 		char *zLow;
@@ -1776,7 +1776,7 @@ static ph7_value * GbParent(ph7_value *pSection)
 		return 0;
 	}
 	pMap = (ph7_hashmap *)pSection->x.pOther;
-	for( pNode = pMap->pFirst, n = 0 ; n < pMap->nEntry ; pNode = pNode->pPrev, ++n ){
+	for( pNode = PH7_HashmapFirst(pMap), n = 0 ; n < pMap->nEntry ; pNode = pNode->pPrev, ++n ){
 		if( pNode->iType == HASHMAP_BLOB_NODE && SyBlobLength(&pNode->xKey.sKey) == 6
 			&& SyStrnicmp((const char *)SyBlobData(&pNode->xKey.sKey),"parent",6) == 0 ){
 			return HashmapExtractNodeValue(pNode);
@@ -1868,7 +1868,7 @@ PH7_PRIVATE int vm_builtin_get_browser(ph7_context *pCtx,int nArg,ph7_value **ap
 	/* a section named exactly so (its name as written) */
 	pFound = ph7_array_fetch(pIni,zLow,nAgent);
 	PH7_MemObjInit(pVm,&sKey);
-	for( pNode = pMap->pFirst, n = 0 ; pFound == 0 && n < pMap->nEntry ; pNode = pNode->pPrev, ++n ){
+	for( pNode = PH7_HashmapFirst(pMap), n = 0 ; pFound == 0 && n < pMap->nEntry ; pNode = pNode->pPrev, ++n ){
 		const char *zPat;
 		char *zPl;
 		int nPat;
@@ -1920,7 +1920,7 @@ PH7_PRIVATE int vm_builtin_get_browser(ph7_context *pCtx,int nArg,ph7_value **ap
 		int nPat;
 		/* (the section's name is its key in the file's array) */
 		ph7_hashmap_node *pN;
-		for( pN = pMap->pFirst, n = 0 ; n < pMap->nEntry ; pN = pN->pPrev, ++n ){
+		for( pN = PH7_HashmapFirst(pMap), n = 0 ; n < pMap->nEntry ; pN = pN->pPrev, ++n ){
 			if( HashmapExtractNodeValue(pN) == pFound ){
 				break;
 			}
@@ -3074,7 +3074,7 @@ PH7_PRIVATE int vm_builtin_extract(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	 * array variable ($arr = ['arr'=>1]; extract($arr)) cannot pull the map from
 	 * under the walk. Pinning the map for the walk is the same guarantee. */
 	pMap->iRef++;
-	pEntry = pMap->pFirst;
+	pEntry = PH7_HashmapFirst(pMap);
 	/* pFirst walks the insertion order through pPrev — PH7 links the entry list
 	 * in reverse (same traversal PH7_HashmapWalk uses). */
 	for( n = pMap->nEntry ; n > 0 && pEntry ; --n, pEntry = pEntry->pPrev ){

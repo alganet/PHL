@@ -561,7 +561,7 @@ static int ZlibOptDictionary(ph7_context *pCtx,ph7_value *pVal,SyBlob *pDict,int
 	if( ph7_value_is_array(pVal) ){
 		ph7_hashmap *pMap = (ph7_hashmap *)pVal->x.pOther;
 		ph7_hashmap_node *pEntry;
-		pMap->pCur = pMap->pFirst;
+		pMap->pCur = PH7_HashmapFirst(pMap);
 		while( (pEntry = PH7_HashmapGetNextEntry(pMap)) != 0 ){
 			ph7_value sVal;
 			const char *zStr;
@@ -654,7 +654,7 @@ static int ZlibReadOptions(ph7_context *pCtx,ph7_value *pOpt,struct ZlibOpt *pOu
 		return 0;
 	}
 	pMap = (ph7_hashmap *)pOpt->x.pOther;
-	pMap->pCur = pMap->pFirst;
+	pMap->pCur = PH7_HashmapFirst(pMap);
 	while( (pEntry = PH7_HashmapGetNextEntry(pMap)) != 0 ){
 		ph7_value sKey,sVal;
 		const char *zKey;

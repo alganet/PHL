@@ -10004,7 +10004,7 @@ static int MbUtf7Pivot(ph7_context *pCtx,int nArg,ph7_value **apArg,int iEncArg,
 		}
 	}else if( pRet->iFlags & MEMOBJ_HASHMAP ){
 		ph7_hashmap *pMap = (ph7_hashmap *)pRet->x.pOther;
-		ph7_hashmap_node *pEntry = pMap->pFirst;
+		ph7_hashmap_node *pEntry = PH7_HashmapFirst(pMap);
 		sxu32 n;
 		for( n = 0 ; n < pMap->nEntry ; n++ ){
 			ph7_value *pData = HashmapExtractNodeValue(pEntry);
@@ -10093,7 +10093,7 @@ static ph7_value * MbConvertString(mb_ce_walk *p,const char *zIn,int nByte)
 static ph7_value * MbConvertArray(mb_ce_walk *p,ph7_value *pIn)
 {
 	ph7_hashmap *pMap = (ph7_hashmap *)pIn->x.pOther;
-	ph7_hashmap_node *pEntry = pMap->pFirst,*pNext = 0;
+	ph7_hashmap_node *pEntry = PH7_HashmapFirst(pMap),*pNext = 0;
 	ph7_value *pArr = ph7_context_new_array(p->pCtx);
 	ph7_value sKey;
 	sxu32 n;
@@ -10621,7 +10621,7 @@ static void MbCvCount(mb_cv_walk *p,ph7_value *pIn)
 		}
 	}else if( pIn->iFlags & MEMOBJ_HASHMAP ){
 		ph7_hashmap *pMap = (ph7_hashmap *)pIn->x.pOther;
-		ph7_hashmap_node *pEntry = pMap->pFirst;
+		ph7_hashmap_node *pEntry = PH7_HashmapFirst(pMap);
 		sxu32 n;
 		if( !MbCvEnter(p,pMap) ){
 			return;
@@ -10678,7 +10678,7 @@ static ph7_value * MbCvConvert(mb_cv_walk *p,ph7_value *pIn)
 	}
 	if( pIn->iFlags & MEMOBJ_HASHMAP ){
 		ph7_hashmap *pMap = (ph7_hashmap *)pIn->x.pOther;
-		ph7_hashmap_node *pEntry = pMap->pFirst;
+		ph7_hashmap_node *pEntry = PH7_HashmapFirst(pMap);
 		ph7_value *pArr;
 		ph7_value sKey;
 		sxu32 n;

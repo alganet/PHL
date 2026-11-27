@@ -2016,7 +2016,7 @@ static void VmRedactSensitiveArgs(ph7_vm *pVm,ph7_vm_func *pFunc,ph7_value *pArg
 		return;
 	}
 	i = 0;
-	for( pNode = ((ph7_hashmap *)pArgs->x.pOther)->pFirst ; pNode ; pNode = pNode->pPrev, ++i ){
+	for( pNode = PH7_HashmapFirst(((ph7_hashmap *)pArgs->x.pOther)) ; pNode ; pNode = pNode->pPrev, ++i ){
 		sxu32 iFormal = i;
 		ph7_value *pVal;
 		if( iFormal >= nFormal || pNode->iType == HASHMAP_BLOB_NODE ){
@@ -2051,7 +2051,7 @@ static int VmBindingFrameArgs(ph7_vm *pVm,VmFrame *pFrame,ph7_value *pOut)
 		/* (a variadic tail is collected into a local the slots do not hold yet) */
 		nFixed--;
 		if( pVm->pBindVariadic ){
-			pNode = pVm->pBindVariadic->pFirst;
+			pNode = PH7_HashmapFirst(pVm->pBindVariadic);
 		}
 	}
 	if( pVm->aBindName && pVm->apBindArgv ){
@@ -8053,7 +8053,7 @@ static void VmTraceNativeArgs(ph7_vm *pVm,sxi32 iOptions,VmNativeCall *pNat,ph7_
 		    : PH7_BuiltinMethodParamIsSensitive(pNat->pClass,pNat->pName,(sxu32)i) ){
 			/* (php's own `#[\SensitiveParameter]`: see VmRedactSensitiveArgs) */
 			ph7_hashmap *pMap = (ph7_hashmap *)pArg->x.pOther;
-			ph7_value *pLast = pMap && pMap->pLast ? HashmapExtractNodeValue(pMap->pLast) : 0;
+			ph7_value *pLast = pMap && PH7_HashmapLast(pMap) ? HashmapExtractNodeValue(PH7_HashmapLast(pMap)) : 0;
 			if( pLast ){
 				VmSensitiveBox(pVm,pLast,&pBox);
 			}

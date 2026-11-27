@@ -3300,7 +3300,7 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 		}
 		azArgv = (char **)SyMemBackendAlloc(&pVm->sAllocator,sizeof(char *)*(nCount+1));
 		if( azArgv == 0 ){ ph7_result_bool(pCtx,0); return PH7_OK; }
-		pNode = pCmdMap->pFirst;
+		pNode = PH7_HashmapFirst(pCmdMap);
 		for( i = 0 ; i < nCount && pNode ; ++i ){
 			ph7_value sArg;
 			int nLen; const char *zs;
@@ -3344,7 +3344,7 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 		int nCount = (int)ph7_array_count(apArg[4]);
 		azEnv = (char **)SyMemBackendAlloc(&pVm->sAllocator,sizeof(char *)*(nCount+1));
 		if( azEnv ){
-			pNode = pEnvMap->pFirst;
+			pNode = PH7_HashmapFirst(pEnvMap);
 			for( i = 0 ; i < nCount && pNode ; ++i ){
 				ph7_value sKey, sVal; int nk, nv; const char *zk, *zv; char *zPair;
 				int bNamed;
@@ -3405,7 +3405,7 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 			rcSpec = PROC_SPEC_REFUSED;
 		}
 	}
-	pNode = pSpecMap->pFirst;
+	pNode = PH7_HashmapFirst(pSpecMap);
 	for( i = 0 ; rcSpec == SXRET_OK && i < (int)pSpecMap->nEntry && pNode ; ++i ){
 		struct proc_desc *pD = &aDesc[nDesc];
 		if( pNode->iType != HASHMAP_INT_NODE ){

@@ -1451,7 +1451,7 @@ static ph7_value * SslArrayNth(ph7_value *pArray,int n)
 		return 0;
 	}
 	pMap = (ph7_hashmap *)pArray->x.pOther;
-	pEntry = pMap->pFirst;
+	pEntry = PH7_HashmapFirst(pMap);
 	for( i = 0 ; i < pMap->nEntry ; ++i ){
 		if( (int)i == n ){
 			return HashmapExtractNodeValue(pEntry);

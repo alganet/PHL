@@ -2544,7 +2544,7 @@ static int vm_builtin_request_parse_body(ph7_context *pCtx,int nArg,ph7_value **
 	int abOpt[SX_ARRAYSIZE(azOpt)] = { 0, 0, 0, 0, 0 };
 	if( nArg > 0 && ph7_value_is_array(apArg[0]) ){
 		ph7_hashmap *pMap = (ph7_hashmap *)apArg[0]->x.pOther;
-		ph7_hashmap_node *pEntry = pMap->pFirst;
+		ph7_hashmap_node *pEntry = PH7_HashmapFirst(pMap);
 		sxu32 n;
 		for( n = 0 ; n < pMap->nEntry ; n++, pEntry = pEntry->pPrev ){
 			ph7_value *pVal = HashmapExtractNodeValue(pEntry);
