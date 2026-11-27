@@ -9406,12 +9406,19 @@ CalleeByName:
 			/* A STATIC method reached through an object (`$o->sm()`, `[$o,'sm']`):
 			 * the object names the called class and nothing more -- php binds no
 			 * `$this` in a static body. The frame does not own a method call's
-			 * receiver (the stack does), so it is simply not handed over. */
+			 * receiver (the stack does), so it is simply not handed over -- and
+			 * the reference taken for it above, which the `$this` variable would
+			 * have inherited and released with the frame, goes back now: kept,
+			 * it outlived every holder and the object was never destructed. */
 			if( pVmFunc->iFlags & VM_FUNC_METHOD_STATIC ){
 				if( pSelf == 0 ){
 					pFrame->pSelfClass = pFrame->pThis->pClass;
 				}
 				pFrame->pThis = 0;
+				if( pThis ){
+					PH7_ClassInstanceUnref(pThis);
+					pThis = 0;
+				}
 			}
 		}
 		if( rc != SXRET_OK ){
