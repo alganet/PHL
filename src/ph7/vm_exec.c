@@ -8504,6 +8504,15 @@ case PH7_OP_CALL: {
 			pVm->bDiscardCallback = bResultDropped;
 			pVm->bDirectCallable = !bViaClosure;
 			rcArr = PH7_VmCallUserFunctionWithMap(pVm,pTos,(int)SySetUsed(&aArg),(ph7_value **)SySetBasePtr(&aArg),&sResult,pEffCallMap);
+			if( pViaClosure && pVm->pCallClosure == pViaClosure ){
+				/* A Closure of a METHOD (`$o->m(...)`, Closure::fromCallable([$o, 'm']))
+				 * unwrapped to the pair just run: the synthetic call that ran it has no
+				 * view of the Closure this call parked, so nothing else lets it go -- it
+				 * held the Closure, and the object the Closure binds, until the next
+				 * call through a Closure, or for good. The call is over. */
+				pVm->pCallClosure = 0;
+				PH7_ClassInstanceUnref(pViaClosure);
+			}
 			/* Both latches are consumed by the method OP_CALL this dispatch builds;
 			 * clear them here for the paths that never reach one. */
 			pVm->bClosureScreened = 0;
