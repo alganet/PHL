@@ -101,55 +101,49 @@ static void InstallSignalHandlers(void)
 #endif
 }
 /*
- * MIME type lookup table: a few of php's own map (mime_type_map.h), with its
- * types.
+ * A static file's Content-Type: php's CLI server map, generated (server_mime.h).
  */
 typedef struct MimeEntry MimeEntry;
 struct MimeEntry {
 	const char *zExt;
 	const char *zType;
 };
-static const MimeEntry aMime[] = {
-	{ ".html", "text/html" },
-	{ ".htm",  "text/html" },
-	{ ".css",  "text/css" },
-	{ ".js",   "application/javascript" },
-	{ ".json", "application/json" },
-	{ ".xml",  "application/xml" },
-	{ ".txt",  "text/plain" },
-	{ ".png",  "image/png" },
-	{ ".jpg",  "image/jpeg" },
-	{ ".jpeg", "image/jpeg" },
-	{ ".gif",  "image/gif" },
-	{ ".svg",  "image/svg+xml" },
-	{ ".ico",  "image/vnd.microsoft.icon" },
-	{ ".pdf",  "application/pdf" },
-	{ ".woff", "font/woff" },
-	{ ".woff2","font/woff2" },
-	{ ".ttf",  "font/ttf" },
-	{ 0, 0 }
-};
+#include "server_mime.h"
 /*
- * The type of a file by what follows the last dot of its path; 0 when the
- * map has none, and php's server then sends no Content-Type at all.
+ * The type of a file by what follows the last dot of its path, lowercased
+ * (a dot inside a directory name counts: what follows it never matches, as in
+ * php); 0 when the map has none, and php's server then sends no Content-Type
+ * at all.
  */
 static const char *GetMimeType(const char *zPath)
 {
 	const char *zDot;
-	int i;
+	char zExt[32];
+	int i,lo,hi;
 	zDot = strrchr(zPath, '.');
 	if( zDot == 0 ){
 		return 0;
 	}
-	for( i = 0; aMime[i].zExt != 0; i++ ){
-		if(
-#ifdef __WINNT__
-			_stricmp(zDot, aMime[i].zExt)
-#else
-			strcasecmp(zDot, aMime[i].zExt)
-#endif
-			== 0 ){
-			return aMime[i].zType;
+	zDot++;
+	for( i = 0; zDot[i]; i++ ){
+		if( i + 1 >= (int)sizeof(zExt) ){
+			return 0;   /* longer than any extension in the map */
+		}
+		zExt[i] = (zDot[i] >= 'A' && zDot[i] <= 'Z') ? (char)(zDot[i] + 32) : zDot[i];
+	}
+	zExt[i] = 0;
+	lo = 0;
+	hi = (int)(sizeof(aMime) / sizeof(aMime[0])) - 1;
+	while( lo <= hi ){
+		int mid = (lo + hi) / 2;
+		int c = strcmp(zExt, aMime[mid].zExt);
+		if( c == 0 ){
+			return aMime[mid].zType;
+		}
+		if( c < 0 ){
+			hi = mid - 1;
+		}else{
+			lo = mid + 1;
 		}
 	}
 	return 0;
