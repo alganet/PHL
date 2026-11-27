@@ -189,13 +189,13 @@ static void HashmapNodeLink(ph7_hashmap *pMap,ph7_hashmap_node *pNode,sxu32 nBuc
 	if( pMap->pHead == 0 ){
 		pMap->pHead = pMap->pTail = pNode;
 		/* Point to the first inserted node */
-		pMap->pCur = pNode;
+		pMap->pCurNode = pNode;
 		pMap->bCurOff = 0;
 	}else{
 		MACRO_LD_PUSH(pMap->pTail,pNode);
-		if( pMap->pCur == 0 && pMap->bCurOff ){
+		if( pMap->pCurNode == 0 && pMap->bCurOff ){
 			/* The pointer stood past the end, where this element lands (bCurOff) */
-			pMap->pCur = pNode;
+			pMap->pCurNode = pNode;
 			pMap->bCurOff = 0;
 		}
 	}
@@ -235,10 +235,10 @@ PH7_PRIVATE void PH7_HashmapUnlinkNode(ph7_hashmap_node *pNode,int bRestore)
 	if( pMap->pHead == pNode ){
 		pMap->pHead = pNode->pPrev;
 	}
-	if( pMap->pCur == pNode ){
+	if( pMap->pCurNode == pNode ){
 		/* Advance the node cursor */
-		pMap->pCur = pMap->pCur->pPrev; /* Reverse link */
-		pMap->bCurOff = pMap->pCur == 0;
+		pMap->pCurNode = pMap->pCurNode->pPrev; /* Reverse link */
+		pMap->bCurOff = pMap->pCurNode == 0;
 	}
 	if( pMap->pActiveSteps ){
 		/* Advance any live foreach cursor parked on this node (delete during
@@ -268,7 +268,7 @@ PH7_PRIVATE void PH7_HashmapUnlinkNode(ph7_hashmap_node *pNode,int bRestore)
 			SyMemBackendFree(&pVm->sAllocator,pMap->apBucket);
 			pMap->apBucket = 0;
 			pMap->nSize = 0;
-			pMap->pHead = pMap->pTail = pMap->pCur = 0;
+			pMap->pHead = pMap->pTail = pMap->pCurNode = 0;
 		}
 		if( bRestore ){
 			/* Restore to the freelist — but only if this node was the LAST holder. A
@@ -1863,15 +1863,15 @@ static void HashmapCowCopyCursor(ph7_hashmap *pSrc,ph7_hashmap *pDst)
 	ph7_hashmap_node *pS = pSrc->pHead,*pD = pDst->pHead;
 	sxu32 n;
 	for( n = 0 ; pS && pD && n < pSrc->nEntry ; n++ ){
-		if( pS == pSrc->pCur ){
-			pDst->pCur = pD;
+		if( pS == pSrc->pCurNode ){
+			pDst->pCurNode = pD;
 			pDst->bCurOff = 0;
 			return;
 		}
 		pS = pS->pPrev; /* Reverse link */
 		pD = pD->pPrev;
 	}
-	pDst->pCur = pDst->pHead;
+	pDst->pCurNode = pDst->pHead;
 	pDst->bCurOff = 0;
 }
 /*
@@ -2345,7 +2345,7 @@ PH7_PRIVATE sxi32 PH7_HashmapRelease(ph7_hashmap *pMap,int FreeDS)
 		pMap->iNextIdx = 0;
 	pMap->bIntKeySeen = 0;
 		pMap->nEntry = pMap->nSize = 0;
-		pMap->pHead = pMap->pTail = pMap->pCur = 0;
+		pMap->pHead = pMap->pTail = pMap->pCurNode = 0;
 	}
 	return SXRET_OK;
 }
@@ -2572,13 +2572,13 @@ PH7_PRIVATE void PH7_HashmapUnregisterForeachStep(ph7_hashmap *pMap,ph7_foreach_
  */
 PH7_PRIVATE ph7_hashmap_node * PH7_HashmapGetNextEntry(ph7_hashmap *pMap)
 {
-	ph7_hashmap_node *pCur = pMap->pCur;
+	ph7_hashmap_node *pCur = pMap->pCurNode;
 	if( pCur == 0 ){
 		/* End of the list,return null */
 		return 0;
 	}
 	/* Advance the node cursor */
-	pMap->pCur = pCur->pPrev; /* Reverse link */
+	pMap->pCurNode = pCur->pPrev; /* Reverse link */
 	return pCur;
 }
 /*

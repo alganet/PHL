@@ -3645,7 +3645,7 @@ static int vm_builtin_ZipArchive_extractTo(ph7_context *pCtx,int nArg,ph7_value 
 				ph7_result_bool(pCtx,0);
 				return PH7_OK;
 			}
-			pMap->pCur = PH7_HashmapFirst(pMap);
+			pMap->pCurNode = PH7_HashmapFirst(pMap);
 			while( (pNode = PH7_HashmapGetNextEntry(pMap)) != 0 ){
 				ph7_value sVal;
 				phl_zip_ent *pEnt;
@@ -4028,7 +4028,7 @@ static int vm_builtin_ZipArchive_addGlob(ph7_context *pCtx,int nArg,ph7_value **
 		ph7_hashmap *pMap = (ph7_hashmap *)sRet.x.pOther;
 		ph7_hashmap_node *pNode;
 		if( pMap ){
-			pMap->pCur = PH7_HashmapFirst(pMap);
+			pMap->pCurNode = PH7_HashmapFirst(pMap);
 			while( (pNode = PH7_HashmapGetNextEntry(pMap)) != 0 ){
 				ph7_value sVal;
 				const char *zHit;

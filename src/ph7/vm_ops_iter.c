@@ -156,7 +156,7 @@ StepHashmap:
 					pNew->iRef++;
 					pStep->xIter.pMap = pNew;
 					PH7_HashmapRegisterForeachStep(pNew,pStep);
-					pStep->pCursor = pNew->bCurOff ? 0 : pNew->pCur;
+					pStep->pCursor = pNew->bCurOff ? 0 : PH7_HashmapCur(pNew);
 					PH7_HashmapUnref(pOld);
 				}
 			}else if( pSrc && (pSrc->iFlags & MEMOBJ_OBJ) && pSrc->x.pOther != 0 ){
@@ -413,7 +413,7 @@ StepHashmap:
 				pStep->iFlags = (pStep->iFlags & ~PH7_4EACH_STEP_OBJECT) | PH7_4EACH_STEP_HASHMAP;
 				pStep->xIter.pMap = pNewMap;
 				PH7_HashmapRegisterForeachStep(pNewMap,pStep);
-				pStep->pCursor = pNewMap->bCurOff ? 0 : pNewMap->pCur;
+				pStep->pCursor = pNewMap->bCurOff ? 0 : PH7_HashmapCur(pNewMap);
 				PH7_ClassInstanceUnref(pThis);
 				goto StepHashmap;
 			}else if( pSrc ){

@@ -2406,7 +2406,7 @@ PH7_PRIVATE void PH7_VmArrangeGlobals(ph7_vm *pVm)
 		while( nHead > 0 ){
 			VmGlobalsMoveFirst(pMap,apHead[--nHead]);
 		}
-		pMap->pCur = PH7_HashmapFirst(pMap);
+		pMap->pCurNode = PH7_HashmapFirst(pMap);
 		pVm->nGlobalsHead = pMap->nEntry;
 		return;
 	}
@@ -2447,7 +2447,7 @@ PH7_PRIVATE void PH7_VmArrangeGlobals(ph7_vm *pVm)
 	while( nHead > 0 ){
 		VmGlobalsMoveFirst(pMap,apHead[--nHead]);
 	}
-	pMap->pCur = PH7_HashmapFirst(pMap);
+	pMap->pCurNode = PH7_HashmapFirst(pMap);
 	/* Everything the table holds now came before the script's first statement. */
 	pVm->nGlobalsHead = pMap->nEntry;
 }

@@ -304,7 +304,7 @@ PH7_PRIVATE sxi32 HashmapNodeSort(ph7_hashmap *pMap,ProcNodeCmp xCmp,void *pCmpD
 	sxu32 n,i;
 	n = pMap->nEntry;
 	if( n < 2 ){
-		pMap->pCur = PH7_HashmapFirst(pMap);
+		pMap->pCurNode = PH7_HashmapFirst(pMap);
 		return SXRET_OK;
 	}
 	aEnt = (HashmapSortEnt *)SyMemBackendAlloc(&pMap->pVm->sAllocator,n * sizeof(HashmapSortEnt));
@@ -324,7 +324,7 @@ PH7_PRIVATE sxi32 HashmapNodeSort(ph7_hashmap *pMap,ProcNodeCmp xCmp,void *pCmpD
 		/* An empty or single-node list has no order to decide, and the relink
 		 * below indexes the vector unconditionally. */
 		SyMemBackendFree(&pMap->pVm->sAllocator,(void *)aEnt);
-		pMap->pCur = PH7_HashmapFirst(pMap);
+		pMap->pCurNode = PH7_HashmapFirst(pMap);
 		return SXRET_OK;
 	}
 	sCtx.xCmp = xCmp;
@@ -340,7 +340,7 @@ PH7_PRIVATE sxi32 HashmapNodeSort(ph7_hashmap *pMap,ProcNodeCmp xCmp,void *pCmpD
 	pMap->pHead = aEnt[0].pNode;
 	pMap->pTail = aEnt[n-1].pNode;
 	/* php's sorts rewind the array's internal pointer */
-	pMap->pCur = PH7_HashmapFirst(pMap);
+	pMap->pCurNode = PH7_HashmapFirst(pMap);
 	SyMemBackendFree(&pMap->pVm->sAllocator,(void *)aEnt);
 	return SXRET_OK;
 }
@@ -965,7 +965,7 @@ PH7_PRIVATE sxi32 PH7_HashmapShuffle(ph7_hashmap *pMap)
 	}
 	pMap->pHead = apNode[0];
 	pMap->pTail = apNode[SySetUsed(&aNode) - 1];
-	pMap->pCur = PH7_HashmapFirst(pMap);
+	pMap->pCurNode = PH7_HashmapFirst(pMap);
 	SySetRelease(&aNode);
 	return SXRET_OK;
 }
@@ -981,7 +981,7 @@ PH7_PRIVATE void HashmapSortRehash(ph7_hashmap *pMap)
 	 * it themselves, but a ONE-element array is reindexed without being reordered
 	 * — and `$a = ['x'=>1]; next($a); sort($a);` then left current() past the end,
 	 * answering false where php answers the element. */
-	pMap->pCur = PH7_HashmapFirst(pMap);
+	pMap->pCurNode = PH7_HashmapFirst(pMap);
 	/* Rehash all entries */
 	pLast = p = PH7_HashmapFirst(pMap);
 	pMap->iNextIdx = 0;

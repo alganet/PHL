@@ -817,7 +817,8 @@ struct ph7_hashmap
 	 * the one door a storage mode without nodes would answer through. */
 	ph7_hashmap_node *pHead;      /* First inserted entry */
 	ph7_hashmap_node *pTail;      /* Last inserted entry */
-	ph7_hashmap_node *pCur;       /* Current entry */
+	ph7_hashmap_node *pCurNode;   /* Current entry: the internal pointer. Read outside hashmap.c
+	                               * through PH7_HashmapCur(), like the two ends */
 	sxu32 nSize;                  /* Bucket size */
 	sxu32 nEntry;                 /* Total number of inserted entries */
 	sxu32 (*xIntHash)(sxi64);     /* Hash function for int_keys */
@@ -864,6 +865,7 @@ struct ph7_hashmap
 /* The entry walk's two ends, for every walker outside hashmap.c. */
 #define PH7_HashmapFirst(MAP) ((MAP)->pHead)
 #define PH7_HashmapLast(MAP)  ((MAP)->pTail)
+#define PH7_HashmapCur(MAP)   ((MAP)->pCurNode)
 
 /*
  * Hashmap control flags.

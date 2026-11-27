@@ -275,7 +275,7 @@ PH7_PRIVATE int ph7_hashmap_pop(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			ph7_result_null(pCtx);
 		}
 		/* Reset the cursor */
-		pMap->pCur = PH7_HashmapFirst(pMap);
+		pMap->pCurNode = PH7_HashmapFirst(pMap);
 	}
 	return PH7_OK;
 }
@@ -395,7 +395,7 @@ PH7_PRIVATE int ph7_hashmap_shift(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			n--;
 		}
 		/* Reset the cursor */
-		pMap->pCur = PH7_HashmapFirst(pMap);
+		pMap->pCurNode = PH7_HashmapFirst(pMap);
 	}
 	return PH7_OK;
 }
@@ -455,7 +455,7 @@ PH7_PRIVATE int ph7_hashmap_unshift(ph7_context *pCtx,int nArg,ph7_value **apArg
 		}
 		pEntry = pEntry->pPrev; /* Reverse link */
 	}
-	pMap->pCur = PH7_HashmapFirst(pMap);
+	pMap->pCurNode = PH7_HashmapFirst(pMap);
 	ph7_result_int64(pCtx,(sxi64)pMap->nEntry);
 	return PH7_OK;
 }
@@ -654,7 +654,7 @@ PH7_PRIVATE int ph7_hashmap_merge_recursive(ph7_context *pCtx,int nArg,ph7_value
  */
 static sxi32 HashmapCurrentValue(ph7_context *pCtx,ph7_hashmap *pMap,int iDirection)
 {
-	ph7_hashmap_node *pCur = pMap->pCur;
+	ph7_hashmap_node *pCur = PH7_HashmapCur(pMap);
 	ph7_value *pVal;
 	if( pCur == 0 ){
 		/* Cursor does not point to anything,return FALSE */
@@ -664,12 +664,12 @@ static sxi32 HashmapCurrentValue(ph7_context *pCtx,ph7_hashmap *pMap,int iDirect
 	if( iDirection != 0 ){
 		if( iDirection > 0 ){
 			/* Point to the next entry */
-			pMap->pCur = pCur->pPrev; /* Reverse link */
-			pCur = pMap->pCur;
+			pMap->pCurNode = pCur->pPrev; /* Reverse link */
+			pCur = PH7_HashmapCur(pMap);
 		}else{
 			/* Point to the previous entry */
-			pMap->pCur = pCur->pNext; /* Reverse link */
-			pCur = pMap->pCur;
+			pMap->pCurNode = pCur->pNext; /* Reverse link */
+			pCur = PH7_HashmapCur(pMap);
 		}
 		if( pCur == 0 ){
 			/* End of input reached,return FALSE (bCurOff: an append lands here) */
@@ -793,7 +793,7 @@ PH7_PRIVATE int ph7_hashmap_end(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	/* Point to the internal representation of the input hashmap (separated: see next()) */
 	pMap = PH7_HashmapCowSeparate(pCtx->pVm,apArg[0]);
 	/* Point to the last node */
-	pMap->pCur = PH7_HashmapLast(pMap);
+	pMap->pCurNode = PH7_HashmapLast(pMap);
 	pMap->bCurOff = 0;
 	/* Return the last node value */
 	HashmapCurrentValue(&(*pCtx),pMap,0);
@@ -824,7 +824,7 @@ PH7_PRIVATE int ph7_hashmap_reset(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	/* Point to the internal representation of the input hashmap (separated: see next()) */
 	pMap = PH7_HashmapCowSeparate(pCtx->pVm,apArg[0]);
 	/* Point to the first node */
-	pMap->pCur = PH7_HashmapFirst(pMap);
+	pMap->pCurNode = PH7_HashmapFirst(pMap);
 	pMap->bCurOff = 0;
 	/* Return the last node value if available */
 	HashmapCurrentValue(&(*pCtx),pMap,0);
@@ -873,7 +873,7 @@ PH7_PRIVATE int ph7_hashmap_simple_key(ph7_context *pCtx,int nArg,ph7_value **ap
 		return PH7_OK;
 	}
 	pMap = (ph7_hashmap *)apArg[0]->x.pOther;
-	pCur = pMap->pCur;
+	pCur = PH7_HashmapCur(pMap);
 	if( pCur == 0 ){
 		/* Cursor does not point to anything,return NULL */
 		ph7_result_null(pCtx);
@@ -1967,7 +1967,7 @@ static void SpliceRenumber(ph7_hashmap *pSrc)
 		pEntry = pEntry->pPrev; /* Reverse link */
 		n--;
 	}
-	pSrc->pCur = PH7_HashmapFirst(pSrc);
+	pSrc->pCurNode = PH7_HashmapFirst(pSrc);
 }
 PH7_PRIVATE int ph7_hashmap_splice(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
@@ -2047,7 +2047,7 @@ PH7_PRIVATE int ph7_hashmap_splice(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		}
 		if( pRep ){
 			/* Reset the loop cursor */
-			pRep->pCur = PH7_HashmapFirst(pRep);
+			pRep->pCurNode = PH7_HashmapFirst(pRep);
 		}
 	}
 	/* No early return for the nothing-to-do case: php reindexes the input
@@ -6273,7 +6273,7 @@ static sxi32 HashmapWalkLive(
 	PH7_HashmapRegisterForeachStep(pMap,&sStep);
 	if( bAtPointer ){
 		/* a walk the variable moved onto: php goes on from the array's pointer */
-		sStep.pCursor = pMap->bCurOff ? 0 : pMap->pCur;
+		sStep.pCursor = pMap->bCurOff ? 0 : PH7_HashmapCur(pMap);
 	}
 	while( (pEntry = sStep.pCursor) != 0 ){
 		ph7_value *pSrc;
@@ -6339,7 +6339,7 @@ static sxi32 HashmapWalkLive(
 			pHeld->iRef++;
 			sStep.xIter.pMap = pMap;
 			PH7_HashmapRegisterForeachStep(pMap,&sStep);
-			sStep.pCursor = pMap->bCurOff ? 0 : pMap->pCur;
+			sStep.pCursor = pMap->bCurOff ? 0 : PH7_HashmapCur(pMap);
 		}else if( pSrc->iFlags & MEMOBJ_OBJ ){
 			pObj = (ph7_class_instance *)pSrc->x.pOther;
 			pObj->iRef++;

@@ -6571,7 +6571,7 @@ static int vm_builtin_Phar_extractTo(ph7_context *pCtx,int nArg,ph7_value **apAr
 			ph7_result_bool(pCtx,0);
 			return PH7_OK;
 		}
-		pMap->pCur = PH7_HashmapFirst(pMap);
+		pMap->pCurNode = PH7_HashmapFirst(pMap);
 		while( rc == 0 && (pNode = PH7_HashmapGetNextEntry(pMap)) != 0 ){
 			ph7_value sVal;
 			const char *zWant;
@@ -8695,7 +8695,7 @@ static int vm_builtin_Phar_mungServer(ph7_context *pCtx,int nArg,ph7_value **apA
 	{
 		ph7_hashmap *pMap = (ph7_hashmap *)apArg[0]->x.pOther;
 		ph7_hashmap_node *pNode;
-		pMap->pCur = PH7_HashmapFirst(pMap);
+		pMap->pCurNode = PH7_HashmapFirst(pMap);
 		while( (pNode = PH7_HashmapGetNextEntry(pMap)) != 0 ){
 			ph7_value sVal;
 			int bStr;

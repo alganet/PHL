@@ -920,7 +920,7 @@ PH7_PRIVATE int PH7_builtin_pcntl_exec(ph7_context *pCtx,int nArg,ph7_value **ap
 	if( nArg > 1 && ph7_value_is_array(apArg[1]) ){
 		ph7_hashmap *pMap = (ph7_hashmap *)apArg[1]->x.pOther;
 		ph7_hashmap_node *pNode;
-		pMap->pCur = PH7_HashmapFirst(pMap);
+		pMap->pCurNode = PH7_HashmapFirst(pMap);
 		while( (pNode = PH7_HashmapGetNextEntry(pMap)) != 0 ){
 			ph7_value sVal;
 			const char *zVal;
@@ -955,7 +955,7 @@ PH7_PRIVATE int PH7_builtin_pcntl_exec(ph7_context *pCtx,int nArg,ph7_value **ap
 	if( nArg > 2 && ph7_value_is_array(apArg[2]) ){
 		ph7_hashmap *pMap = (ph7_hashmap *)apArg[2]->x.pOther;
 		ph7_hashmap_node *pNode;
-		pMap->pCur = PH7_HashmapFirst(pMap);
+		pMap->pCurNode = PH7_HashmapFirst(pMap);
 		while( (pNode = PH7_HashmapGetNextEntry(pMap)) != 0 ){
 			ph7_value sKey, sVal;
 			const char *zKey, *zVal;
@@ -1194,7 +1194,7 @@ static int PcntlSigSet(ph7_context *pCtx,ph7_value *pArg,int iPos,const char *zP
 			ph7_function_name(pCtx),iPos,zParam);
 		return 0;
 	}
-	pMap->pCur = PH7_HashmapFirst(pMap);
+	pMap->pCurNode = PH7_HashmapFirst(pMap);
 	while( (pNode = PH7_HashmapGetNextEntry(pMap)) != 0 ){
 		ph7_value sVal;
 		sxi64 iSig;
@@ -1586,7 +1586,7 @@ PH7_PRIVATE int PH7_builtin_pcntl_setcpuaffinity(ph7_context *pCtx,int nArg,ph7_
 		return PH7_OK;
 	}
 	pMap = (ph7_hashmap *)apArg[1]->x.pOther;
-	pMap->pCur = PH7_HashmapFirst(pMap);
+	pMap->pCurNode = PH7_HashmapFirst(pMap);
 	while( (pNode = PH7_HashmapGetNextEntry(pMap)) != 0 ){
 		ph7_value sVal;
 		sxi64 iCpu;

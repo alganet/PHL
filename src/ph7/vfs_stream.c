@@ -6740,7 +6740,7 @@ static int StreamCtxParseOptions(ph7_context *pCtx,phl_stream_ctx *pRes,ph7_valu
 		return 0;
 	}
 	pMap = (ph7_hashmap *)pOptions->x.pOther;
-	pMap->pCur = PH7_HashmapFirst(pMap);
+	pMap->pCurNode = PH7_HashmapFirst(pMap);
 	while( (pEntry = PH7_HashmapGetNextEntry(pMap)) != 0 ){
 		ph7_value sKey;
 		ph7_value *pVal;
@@ -6759,7 +6759,7 @@ static int StreamCtxParseOptions(ph7_context *pCtx,phl_stream_ctx *pRes,ph7_valu
 		{
 			ph7_hashmap *pSub = (ph7_hashmap *)pVal->x.pOther;
 			ph7_hashmap_node *pOpt;
-			pSub->pCur = PH7_HashmapFirst(pSub);
+			pSub->pCurNode = PH7_HashmapFirst(pSub);
 			while( (pOpt = PH7_HashmapGetNextEntry(pSub)) != 0 ){
 				ph7_value sName;
 				ph7_value *pOptVal;
@@ -7715,7 +7715,7 @@ static int SockSslCheckFingerprint(ph7_context *pCtx,SSL *pSsl,phl_stream_ctx *p
 		const char *zWarn = 0;
 		int bAny = 0;
 		bOk = 1;
-		pMap->pCur = PH7_HashmapFirst(pMap);
+		pMap->pCurNode = PH7_HashmapFirst(pMap);
 		while( (pEntry = PH7_HashmapGetNextEntry(pMap)) != 0 ){
 			ph7_value sKey;
 			ph7_value *pVal;

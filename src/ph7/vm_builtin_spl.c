@@ -1024,7 +1024,7 @@ static ph7_foreach_step * SplCursor(ph7_vm *pVm,ph7_class_instance *pThis,ph7_ha
 		pStep->xIter.pMap = pMap;
 		pMap->iRef++;
 		PH7_HashmapRegisterForeachStep(pMap,pStep);
-		pStep->pCursor = pMap->bCurOff ? 0 : pMap->pCur;
+		pStep->pCursor = pMap->bCurOff ? 0 : PH7_HashmapCur(pMap);
 		PH7_MemObjRelease(pAttr);
 		MemObjSetType(pAttr,MEMOBJ_NULL);
 		pAttr->x.pOther = pStep;
@@ -1035,7 +1035,7 @@ static ph7_foreach_step * SplCursor(ph7_vm *pVm,ph7_class_instance *pThis,ph7_ha
 		pStep->xIter.pMap = pMap;
 		pStep->pOwner = SplOwner(pThis);
 		PH7_HashmapRegisterForeachStep(pMap,pStep);
-		pStep->pCursor = pMap->bCurOff ? 0 : pMap->pCur;
+		pStep->pCursor = pMap->bCurOff ? 0 : PH7_HashmapCur(pMap);
 		PH7_HashmapUnref(pOld);
 	}
 	return pStep;
@@ -1564,7 +1564,7 @@ static int vm_builtin_SplStore_offsetGet(ph7_context *pCtx,int nArg,ph7_value **
 static void SplStoreInsert(ph7_hashmap *pMap,ph7_value *pKey,ph7_value *pVal)
 {
 	sxu32 nBefore = pMap->nEntry;
-	int bPastEnd = pMap->pCur == 0;
+	int bPastEnd = PH7_HashmapCur(pMap) == 0;
 	if( pKey == 0 && PH7_HashmapAppendIsFull(pMap) ){
 		/* php's spl_array appends with zend_hash_next_index_insert and never reads
 		 * its answer: a full index drops the value in silence */
@@ -1572,7 +1572,7 @@ static void SplStoreInsert(ph7_hashmap *pMap,ph7_value *pKey,ph7_value *pVal)
 	}
 	PH7_HashmapInsert(pMap,pKey,pVal);
 	if( bPastEnd && pMap->nEntry > nBefore ){
-		pMap->pCur = PH7_HashmapLast(pMap);
+		pMap->pCurNode = PH7_HashmapLast(pMap);
 	}
 }
 static int vm_builtin_SplStore_offsetSet(ph7_context *pCtx,int nArg,ph7_value **apArg)
@@ -7272,7 +7272,7 @@ static void DllRenumber(ph7_hashmap *pMap)
 		}
 		pEntry = pEntry->pPrev; /* reverse link */
 	}
-	pMap->pCur = PH7_HashmapFirst(pMap);
+	pMap->pCurNode = PH7_HashmapFirst(pMap);
 }
 static ph7_value * DllSlot(ph7_vm *pVm,ph7_class_instance *pThis)
 {
@@ -7382,7 +7382,7 @@ static void DllShiftHead(ph7_context *pCtx,ph7_class_instance *pThis,int bResult
 		ph7_result_value(pCtx,pObj);
 	}
 	PH7_HashmapUnlinkNode(PH7_HashmapFirst(pMap),TRUE);
-	pMap->pCur = PH7_HashmapFirst(pMap);
+	pMap->pCurNode = PH7_HashmapFirst(pMap);
 }
 static int vm_builtin_SplDll_push(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
@@ -7422,7 +7422,7 @@ static int vm_builtin_SplDll_unshift(ph7_context *pCtx,int nArg,ph7_value **apAr
 			return PH7_ContextMemoryError(pCtx);
 		}
 		PH7_HashmapMoveLastAfter(pMap,0 /* the very beginning */);
-		pMap->pCur = PH7_HashmapFirst(pMap);
+		pMap->pCurNode = PH7_HashmapFirst(pMap);
 	}
 	ph7_result_null(pCtx);
 	return PH7_OK;
@@ -7840,11 +7840,11 @@ static void DllDropEnd(ph7_vm *pVm,ph7_class_instance *pSrc,int bTail)
 			pMap->iNextIdx--;
 		}
 		PH7_HashmapUnlinkNode(pEntry,TRUE);
-		pMap->pCur = PH7_HashmapFirst(pMap);
+		pMap->pCurNode = PH7_HashmapFirst(pMap);
 		return;
 	}
 	PH7_HashmapUnlinkNode(PH7_HashmapFirst(pMap),TRUE);
-	pMap->pCur = PH7_HashmapFirst(pMap);
+	pMap->pCurNode = PH7_HashmapFirst(pMap);
 }
 static void DllItNext(ph7_vm *pVm,ph7_class_instance *pIt)
 {
@@ -10188,7 +10188,7 @@ static void SosRewind(ph7_vm *pVm,ph7_class_instance *pThis)
 {
 	ph7_hashmap *pMap = SosMap(pVm,pThis);
 	if( pMap ){
-		pMap->pCur = PH7_HashmapFirst(pMap);
+		pMap->pCurNode = PH7_HashmapFirst(pMap);
 	}
 	PH7_NativeSetAttrInt(pVm,pThis,SOS_I,0);
 }
@@ -10196,10 +10196,10 @@ static void SosRewind(ph7_vm *pVm,ph7_class_instance *pThis)
 static ph7_value * SosCurrentPair(ph7_vm *pVm,ph7_class_instance *pThis)
 {
 	ph7_hashmap *pMap = SosMap(pVm,pThis);
-	if( pMap == 0 || pMap->pCur == 0 ){
+	if( pMap == 0 || PH7_HashmapCur(pMap) == 0 ){
 		return 0;
 	}
-	return HashmapExtractNodeValue(pMap->pCur);
+	return HashmapExtractNodeValue(PH7_HashmapCur(pMap));
 }
 /*
  * A SNAPSHOT of one storage's pairs as a plain list. Every set operation walks one
@@ -10489,7 +10489,7 @@ static int vm_builtin_SplObjectStorage_valid(ph7_context *pCtx,int nArg,ph7_valu
 	ph7_hashmap *pMap = SosMap(pCtx->pVm,PH7_ContextThis(pCtx));
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	ph7_result_bool(pCtx,pMap && pMap->pCur ? 1 : 0);
+	ph7_result_bool(pCtx,pMap && PH7_HashmapCur(pMap) ? 1 : 0);
 	return PH7_OK;
 }
 /* php's key() is the INDEX, a counter of its own: next() advances it past the end
@@ -10522,8 +10522,8 @@ static int vm_builtin_SplObjectStorage_next(ph7_context *pCtx,int nArg,ph7_value
 	ph7_hashmap *pMap = SosMap(pVm,pThis);
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	if( pMap && pMap->pCur ){
-		pMap->pCur = pMap->pCur->pPrev;
+	if( pMap && PH7_HashmapCur(pMap) ){
+		pMap->pCurNode = PH7_HashmapCur(pMap)->pPrev;
 	}
 	PH7_NativeSetAttrInt(pVm,pThis,SOS_I,PH7_NativeAttrInt(pThis,SOS_I) + 1);
 	return PH7_OK;
@@ -10546,10 +10546,10 @@ static int vm_builtin_SplObjectStorage_setInfo(ph7_context *pCtx,int nArg,ph7_va
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_hashmap *pMap = SosMap(pVm,PH7_ContextThis(pCtx));
 	ph7_value *pPair;
-	if( pMap == 0 || pMap->pCur == 0 || nArg < 1 ){
+	if( pMap == 0 || PH7_HashmapCur(pMap) == 0 || nArg < 1 ){
 		return PH7_OK;   /* php returns without touching anything */
 	}
-	pPair = SosPairForWrite(pVm,pMap->pCur);
+	pPair = SosPairForWrite(pVm,PH7_HashmapCur(pMap));
 	if( pPair ){
 		SosSetPart(pVm,pPair,"inf",apArg[0]);
 	}
@@ -10574,9 +10574,9 @@ static int vm_builtin_SplObjectStorage_seek(ph7_context *pCtx,int nArg,ph7_value
 		return PH7_VmThrowException(pCtx,"OutOfBoundsException",
 			"Seek position %qd is out of range",iPos);
 	}
-	pMap->pCur = PH7_HashmapFirst(pMap);
-	for( i = 0 ; i < iPos && pMap->pCur ; ++i ){
-		pMap->pCur = pMap->pCur->pPrev;
+	pMap->pCurNode = PH7_HashmapFirst(pMap);
+	for( i = 0 ; i < iPos && PH7_HashmapCur(pMap) ; ++i ){
+		pMap->pCurNode = PH7_HashmapCur(pMap)->pPrev;
 	}
 	PH7_NativeSetAttrInt(pVm,pThis,SOS_I,iPos);
 	return PH7_OK;
