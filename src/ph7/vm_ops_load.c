@@ -3341,7 +3341,13 @@ PH7_PRIVATE VmOpRc VmExecOpLoadMap(ph7_vm *pVm,VmExecState *pState,VmInstr *pIns
 						 * warns and becomes its id — same rules as a subscript. */
 						SyBlob sTypeMsg;
 						if( VmOffsetTypeRejected(&(*pVm),pEntry,0,&sTypeMsg) ){
-							VmBoundaryPark(&(*pVm),VmThrowBuiltinError(&(*pVm),"TypeError",sizeof("TypeError")-1,&sTypeMsg));
+							/* ...and the literal ends there, as php's does at the
+							 * pair that threw: the throw is routed like a spread
+							 * refusal's, never parked while later pairs go on to
+							 * throw into a handler the first one already used */
+							rcSpread = VmThrowBuiltinError(&(*pVm),"TypeError",sizeof("TypeError")-1,&sTypeMsg)
+								== PH7_ABORT ? PH7_ABORT : PH7_EXCEPTION;
+							break;
 						}else{
 							PH7_VmOffsetResourceWarn(&(*pVm),pEntry);
 						}
@@ -3359,7 +3365,9 @@ PH7_PRIVATE VmOpRc VmExecOpLoadMap(ph7_vm *pVm,VmExecState *pState,VmInstr *pIns
 							SyBlob sErrMsg;
 							SyBlobInit(&sErrMsg,&pVm->sAllocator);
 							SyBlobAppend(&sErrMsg,zErr,(sxu32)SyStrlen(zErr));
-							VmBoundaryPark(&(*pVm),VmThrowBuiltinError(&(*pVm),"TypeError",sizeof("TypeError")-1,&sErrMsg));
+							rcSpread = VmThrowBuiltinError(&(*pVm),"TypeError",sizeof("TypeError")-1,&sErrMsg)
+								== PH7_ABORT ? PH7_ABORT : PH7_EXCEPTION;
+							break;
 						}
 					}
 				/* Standard insertion */
