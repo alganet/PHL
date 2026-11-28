@@ -21608,14 +21608,9 @@ static int CssMatchSimple(css_sel *p,int iSimple,xmlNodePtr pEl,xmlNodePtr pAnch
  * (`div:not(.x) .y` is the spec's), and so does a compound that opens with `*`.
  * php's answer, not the spec's.
  */
-static int CssHeadNests(css_sel *p,int iComp)
+static int CssSimpleNests(css_sel *p,int iS)
 {
-	css_simple *pS;
-	int iS = CssCompAt(p,iComp)->iFirst;
-	if( iS < 0 ){
-		return 0;
-	}
-	pS = CssSimpleAt(p,iS);
+	css_simple *pS = CssSimpleAt(p,iS);
 	if( pS->iKind != CSS_PSEUDO ){
 		return 0;
 	}
@@ -21630,6 +21625,11 @@ static int CssHeadNests(css_sel *p,int iComp)
 		default:
 			return 0;
 	}
+}
+static int CssHeadNests(css_sel *p,int iComp)
+{
+	int iS = CssCompAt(p,iComp)->iFirst;
+	return iS >= 0 && CssSimpleNests(p,iS);
 }
 static int CssOfChain(css_sel *p,int iComp,css_of_ent *aE)
 {
@@ -22008,6 +22008,155 @@ static int CssIsEmpty(xmlNodePtr pEl)
 	}
 	return 1;
 }
+/*
+ * One `:has()` argument the way lexbor walks it: LEFT to right, from the
+ * anchor, one entry per simple -- the compounds from the leading one, each
+ * compound's simples left to right, its first simple carrying the combinator
+ * that reaches it (the leading compound's: the relative combinator, a
+ * descendant one when none is written). Each entry searches forward from the
+ * node it last stood on -- a descendant entry in document order below the node
+ * of the entry on its left, a `>` one along that node's children, `+`/`~` along
+ * the following siblings -- so a retried entry carries on where it stopped.
+ *
+ *  - an entry's search finding nothing backs off to the nearest entry on its
+ *    left that opens a compound and is not reached by `+`, and retries it;
+ *    with none, the argument fails;
+ *  - a pseudo-class lexbor settles in a nested walk (CssSimpleNests) is taken
+ *    at the FIRST element the search meets, and a nested no there backs off
+ *    from the entry ITSELF: a descendant, `>` or `~` entry carries on searching,
+ *    a `+` one backs off past the entry on its left -- and the argument's very
+ *    first entry, or a back-off landing on it from a `+`, fails the argument.
+ *
+ * Answers -1 when the walk cannot be built (a chain past the table), else
+ * whether the argument holds.
+ */
+static xmlNodePtr CssHasStep(css_sel *p,const css_of_ent *pE,xmlNodePtr pRoot,xmlNodePtr pAnchor)
+{
+	xmlNodePtr pCur = pE->pNode;
+	switch( pE->iComb ){
+	case CSS_C_DESC:
+		/* document order below pRoot; a non-element is stepped past unentered */
+		for(;;){
+			if( pCur->children ){
+				pCur = pCur->children;
+			}else{
+			desc_next:
+				while( pCur != pRoot && pCur->next == 0 ){
+					pCur = pCur->parent;
+				}
+				if( pCur == pRoot ){
+					return 0;
+				}
+				pCur = pCur->next;
+			}
+			if( pCur->type != XML_ELEMENT_NODE ){
+				goto desc_next;
+			}
+			if( pE->bNests || CssOfHolds(p,pE,pCur,pAnchor) ){
+				return pCur;
+			}
+		}
+	case CSS_C_CHILD:
+		for( pCur = pCur == pRoot ? pCur->children : pCur->next ; pCur ; pCur = pCur->next ){
+			if( pCur->type == XML_ELEMENT_NODE && (pE->bNests || CssOfHolds(p,pE,pCur,pAnchor)) ){
+				return pCur;
+			}
+		}
+		return 0;
+	case CSS_C_ADJ:
+		for( pCur = pCur->next ; pCur ; pCur = pCur->next ){
+			if( pCur->type == XML_ELEMENT_NODE ){
+				return (pE->bNests || CssOfHolds(p,pE,pCur,pAnchor)) ? pCur : 0;
+			}
+		}
+		return 0;
+	case CSS_C_SIB:
+		for( pCur = pCur->next ; pCur ; pCur = pCur->next ){
+			if( pCur->type == XML_ELEMENT_NODE && (pE->bNests || CssOfHolds(p,pE,pCur,pAnchor)) ){
+				return pCur;
+			}
+		}
+		return 0;
+	default:
+		return (pE->bNests || CssOfHolds(p,pE,pCur,pAnchor)) ? pCur : 0;
+	}
+}
+static int CssHasWalk(css_sel *p,int iComp,xmlNodePtr pAnchor)
+{
+	css_of_ent aE[CSS_OF_MAX];
+	int aComp[CSS_OF_MAX];
+	int nComp = 0,n = 0,k = 0,i;
+	for( i = iComp ; i >= 0 ; i = CssCompAt(p,i)->iLeft ){
+		if( nComp >= CSS_OF_MAX ){
+			return -1;
+		}
+		aComp[nComp++] = i;
+	}
+	for( i = nComp - 1 ; i >= 0 ; i-- ){
+		css_compound *pC = CssCompAt(p,aComp[i]);
+		int iS = pC->iFirst,bFirst = 1;
+		do{
+			if( n >= CSS_OF_MAX ){
+				return -1;
+			}
+			aE[n].iSimple = iS;
+			aE[n].iComb = bFirst ? (pC->iComb == CSS_C_NONE ? CSS_C_DESC : pC->iComb) : CSS_C_NONE;
+			aE[n].pNode = 0;
+			aE[n].bNests = iS >= 0 && CssSimpleNests(p,iS);
+			n++;
+			bFirst = 0;
+			iS = iS >= 0 ? CssSimpleAt(p,iS)->iNext : -1;
+		}while( iS >= 0 );
+	}
+	aE[0].pNode = pAnchor;
+	for(;;){
+		xmlNodePtr pHit = CssHasStep(p,&aE[k],k ? aE[k-1].pNode : pAnchor,pAnchor);
+		if( pHit && aE[k].bNests ){
+			aE[k].pNode = pHit;
+			if( !CssMatchSimple(p,aE[k].iSimple,pHit,pAnchor) ){
+				for(;;){
+					if( k == 0 ){
+						return 0;
+					}
+					while( aE[k].iComb == CSS_C_NONE ){
+						if( k == 0 ){
+							return 0;
+						}
+						k--;
+					}
+					if( aE[k].iComb == CSS_C_ADJ ){
+						if( k > 0 ){
+							k--;
+						}
+						continue;
+					}
+					break;
+				}
+				continue;
+			}
+		}
+		if( pHit ){
+			aE[k].pNode = pHit;
+			if( k + 1 == n ){
+				return 1;
+			}
+			aE[k + 1].pNode = pHit;
+			k++;
+			continue;
+		}
+		for(;;){
+			do{
+				if( k == 0 ){
+					return 0;
+				}
+				k--;
+			}while( aE[k].iComb == CSS_C_NONE );
+			if( aE[k].iComb != CSS_C_ADJ ){
+				break;
+			}
+		}
+	}
+}
 static int CssMatchChain(css_sel *p,int iComp,xmlNodePtr pEl,xmlNodePtr pAnchor,int bForward);
 static int CssMatchHas(css_sel *p,css_simple *pS,xmlNodePtr pEl)
 {
@@ -22015,8 +22164,15 @@ static int CssMatchHas(css_sel *p,css_simple *pS,xmlNodePtr pEl)
 	for( k = 0 ; k < pS->nArg ; k++ ){
 		int iComp = CssListAt(p,pS->iArg + k);
 		int iLead = CssCompAt(p,iComp)->iComb;
+		int bWalk = CssHasWalk(p,iComp,pEl);
 		xmlNodePtr pCur;
-		/* the LEADING combinator is the leftmost compound's, so it is read off
+		if( bWalk >= 0 ){
+			if( bWalk ){
+				return 1;
+			}
+			continue;
+		}
+		/* a chain past the walk's table: the spec's answer. The LEADING combinator is the leftmost compound's, so it is read off
 		 * the head of the chain rather than off the one we start matching at */
 		{
 			int iHead = iComp;
@@ -22203,11 +22359,10 @@ static int CssMatchComplex(css_sel *p,int iComp,xmlNodePtr pEl,xmlNodePtr pAncho
 	return CssMatchChain(p,iComp,pEl,pAnchor,0);
 }
 /*
- * bForward marks a `:has()` argument's own chain: lexbor walks that one left to
- * right, from the anchor, and its search for a compound that opens with a
- * nested pseudo-class carries on past a no -- so CssHeadNests' stop is the
- * right-to-left walk's alone, everywhere else (a list nested inside the chain
- * is walked right to left again).
+ * bForward marks a `:has()` argument's own chain, matched here only when it is
+ * too long for CssHasWalk: lexbor walks that one left to right, so
+ * CssHeadNests' stop is the right-to-left walk's alone (a list nested inside
+ * the chain is walked right to left again).
  */
 static int CssMatchChain(css_sel *p,int iComp,xmlNodePtr pEl,xmlNodePtr pAnchor,int bForward)
 {
