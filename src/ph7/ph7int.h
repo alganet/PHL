@@ -867,6 +867,36 @@ struct ph7_hashmap
 									 * node link re-arms parked cursors) */
 	sxu32 *aVec;                  /* The vector form's value slots (bVec) */
 };
+/*
+ * A walk over a map's elements in order (or backwards) that works on either storage
+ * form: a vector answers its slots without turning into nodes. An element is its value
+ * slot, its node (0 for a vector element) and, without a node, its key. A walk whose
+ * map turns into nodes between two steps goes on from the same position.
+ */
+typedef struct ph7_hashmap_cursor ph7_hashmap_cursor;
+struct ph7_hashmap_cursor
+{
+	ph7_hashmap *pMap;
+	ph7_hashmap_node *pNext; /* the node form's next node */
+	sxu32 nPos;              /* elements answered so far */
+	sxu8 bVec;               /* the walk started on a vector */
+	sxu8 bReverse;           /* last element first */
+};
+typedef struct ph7_hashmap_elem ph7_hashmap_elem;
+struct ph7_hashmap_elem
+{
+	ph7_hashmap_node *pNode; /* 0 for an element of a vector */
+	sxu32 nSlot;             /* the value slot */
+	sxi64 iKey;              /* a vector element's key (its position) */
+};
+PH7_PRIVATE void PH7_HashmapCursorInit(ph7_hashmap_cursor *pCur,ph7_hashmap *pMap,int bReverse);
+PH7_PRIVATE int PH7_HashmapCursorNext(ph7_hashmap_cursor *pCur,ph7_hashmap_elem *pElem);
+PH7_PRIVATE ph7_value * PH7_HashmapElemValue(ph7_hashmap *pMap,ph7_hashmap_elem *pElem);
+PH7_PRIVATE void PH7_HashmapElemKey(ph7_hashmap_elem *pElem,ph7_value *pKey);
+PH7_PRIVATE int PH7_HashmapElemOwned(ph7_hashmap *pMap,ph7_hashmap_elem *pElem);
+PH7_PRIVATE sxi32 PH7_HashmapCopyElemOf(ph7_hashmap *pDest,ph7_value *pKey,ph7_hashmap *pSrc,ph7_hashmap_elem *pElem);
+PH7_PRIVATE sxi32 PH7_HashmapInsertElem(ph7_hashmap *pDest,ph7_hashmap *pSrc,ph7_hashmap_elem *pElem,int bPreserve);
+PH7_PRIVATE void PH7_HashmapPopLast(ph7_context *pCtx,ph7_hashmap *pMap);
 /* Turn a map in the vector form into nodes (a no-op on one that already is). */
 PH7_PRIVATE void PH7_HashmapToNodes(ph7_hashmap *pMap);
 /* The entry walk's two ends and the internal pointer, for every walker outside
@@ -9017,6 +9047,7 @@ PH7_PRIVATE void PH7_VmSlotVecHold(ph7_vm *pVm,sxu32 nIdx);
 PH7_PRIVATE void PH7_VmSlotVecToNode(ph7_vm *pVm,sxu32 nIdx,ph7_hashmap_node *pNode);
 PH7_PRIVATE void PH7_VmSlotVecRelease(ph7_vm *pVm,sxu32 nIdx);
 PH7_PRIVATE int PH7_VmSlotVecHeld(ph7_vm *pVm,sxu32 nIdx);
+PH7_PRIVATE int PH7_VmSlotVecSole(ph7_vm *pVm,sxu32 nIdx);
 PH7_PRIVATE void PH7_VmRebindVarSlot(ph7_vm *pVm,VmFrame *pFrame,SyHashEntry *pEntry,
 	const char *zName,sxu32 nByte,sxu32 nIdx);
 PH7_PRIVATE void PH7_VmBindVarSlot(ph7_vm *pVm,VmFrame *pFrame,const char *zName,sxu32 nByte,

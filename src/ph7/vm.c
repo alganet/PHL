@@ -14194,6 +14194,11 @@ PH7_PRIVATE int PH7_VmSlotVecHeld(ph7_vm *pVm,sxu32 nIdx)
 	}
 	return 0;
 }
+/* ...and nothing else does: no name, no node, no pin (the collector's "owned"). */
+PH7_PRIVATE int PH7_VmSlotVecSole(ph7_vm *pVm,sxu32 nIdx)
+{
+	return nIdx < pVm->nRefSize && SX_PTR_TO_INT(pVm->apRefObj[nIdx]) == VM_REF_VEC_WORD;
+}
 /* The vector element lets go of the slot (the slot itself is the caller's business). */
 static void VmSlotVecDrop(ph7_vm *pVm,sxu32 nIdx)
 {

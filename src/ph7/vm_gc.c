@@ -459,21 +459,28 @@ static void VmGcWalkChildren(VmGcCtx *pCtx,void *pCont,int bMap,ProcGcVisit xVis
 	void *pChild;
 	if( bMap ){
 		ph7_hashmap *pMap = (ph7_hashmap *)pCont;
-		ph7_hashmap_node *pNode = PH7_HashmapFirst(pMap);
+		ph7_hashmap_cursor sCur;
+		ph7_hashmap_elem sElem;
 		sxu32 n = pMap->nEntry;
-		while( n > 0 && pNode ){
-			ph7_hashmap_node *pNext = pNode->pPrev; /* reverse link -- insertion order */
-			if( pMap->iFlags & HASHMAP_EPHEMERON ){
+		/* insertion order, over either storage form: a list is walked by its slots */
+		PH7_HashmapCursorInit(&sCur,pMap,0);
+		while( n > 0 && PH7_HashmapCursorNext(&sCur,&sElem) ){
+			int bOwned;
+			if( (pMap->iFlags & HASHMAP_EPHEMERON) && sElem.pNode ){
 				/* a WeakMap's value array: each element is an entry */
-				VmGcEntryVisit(pCtx,pMap,pNode,0,xVisit);
-			}else if( VmGcSlotOwned(&(*pVm),pNode->nValIdx,pNode) ){
-				ph7_value *pVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pNode->nValIdx);
+				VmGcEntryVisit(pCtx,pMap,sElem.pNode,0,xVisit);
+				n--;
+				continue;
+			}
+			bOwned = sElem.pNode ? VmGcSlotOwned(&(*pVm),sElem.nSlot,sElem.pNode)
+				: PH7_HashmapElemOwned(pMap,&sElem);
+			if( bOwned ){
+				ph7_value *pVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,sElem.nSlot);
 				pChild = VmGcValueTarget(pVal,&bChildMap);
 				if( pChild && VmGcCollectable(&(*pVm),pChild,bChildMap) ){
 					xVisit(pCtx,pChild,bChildMap,pVal);
 				}
 			}
-			pNode = pNext;
 			n--;
 		}
 	}else{

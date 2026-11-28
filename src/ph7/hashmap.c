@@ -2793,9 +2793,9 @@ PH7_PRIVATE sxi32 PH7_HashmapMerge(ph7_hashmap *pSrc,ph7_hashmap *pDest)
  * an array build their answer from the elements themselves, and a value copy lost
  * the reference `['k' => &$x]` held.
  */
-PH7_PRIVATE sxi32 PH7_HashmapCopyElem(ph7_hashmap *pDest,ph7_value *pKey,ph7_hashmap_node *pEntry)
+static sxi32 HashmapCopySlot(ph7_hashmap *pDest,ph7_value *pKey,sxu32 nSlot,int bRef)
 {
-	ph7_value *pVal = HashmapExtractNodeValue(&(*pEntry));
+	ph7_value *pVal = (ph7_value *)PH7_MemObjAt(&pDest->pVm->aMemObj,nSlot);
 	ph7_hashmap_node *pOld = 0;
 	ph7_value sSafeVal,sKey,*pK = 0;
 	sxi32 rc;
@@ -2817,8 +2817,8 @@ PH7_PRIVATE sxi32 PH7_HashmapCopyElem(ph7_hashmap *pDest,ph7_value *pKey,ph7_has
 			}
 		}
 	}
-	if( PH7_HashmapNodeIsRef(&(*pEntry)) || HashmapNodeIsSelfCycle(&(*pEntry)) ){
-		rc = HashmapInsertByRef(&(*pDest),pK,pEntry->nValIdx);
+	if( bRef ){
+		rc = HashmapInsertByRef(&(*pDest),pK,nSlot);
 	}else{
 		/* A local copy: the insertion may reallocate the pool pVal points into. */
 		sSafeVal = *pVal;
@@ -2828,6 +2828,180 @@ PH7_PRIVATE sxi32 PH7_HashmapCopyElem(ph7_hashmap *pDest,ph7_value *pKey,ph7_has
 		PH7_MemObjRelease(&sKey);
 	}
 	return rc;
+}
+PH7_PRIVATE sxi32 PH7_HashmapCopyElem(ph7_hashmap *pDest,ph7_value *pKey,ph7_hashmap_node *pEntry)
+{
+	return HashmapCopySlot(&(*pDest),pKey,pEntry->nValIdx,
+		PH7_HashmapNodeIsRef(&(*pEntry)) || HashmapNodeIsSelfCycle(&(*pEntry)));
+}
+/*
+ * Is a vector element one HashmapDuplicateNode and HashmapInsertNode would carry by
+ * reference? Their node test, asked of the slot: somebody else holds it too, or it
+ * holds the very map it is in.
+ */
+static int HashmapVecSlotIsRef(ph7_hashmap *pMap,sxu32 nSlot)
+{
+	ph7_value *pVal = (ph7_value *)PH7_MemObjAt(&pMap->pVm->aMemObj,nSlot);
+	return PH7_VmSlotHolderCount(pMap->pVm,nSlot) >= 2
+		|| (pVal && (pVal->iFlags & MEMOBJ_HASHMAP) && (ph7_hashmap *)pVal->x.pOther == pMap);
+}
+/*
+ * ---------------------------------------------------------------------------
+ * The cursor: a walk that works on either storage form (see ph7int.h).
+ * ---------------------------------------------------------------------------
+ */
+PH7_PRIVATE void PH7_HashmapCursorInit(ph7_hashmap_cursor *pCur,ph7_hashmap *pMap,int bReverse)
+{
+	pCur->pMap = pMap;
+	pCur->nPos = 0;
+	pCur->bReverse = (sxu8)(bReverse ? 1 : 0);
+	pCur->bVec = pMap->bVec;
+	pCur->pNext = pMap->bVec ? 0 : (bReverse ? pMap->pTail : pMap->pHead);
+}
+PH7_PRIVATE int PH7_HashmapCursorNext(ph7_hashmap_cursor *pCur,ph7_hashmap_elem *pElem)
+{
+	ph7_hashmap *pMap = pCur->pMap;
+	ph7_hashmap_node *pNode;
+	if( pCur->bVec ){
+		sxu32 iPos;
+		if( pMap->bVec ){
+			if( pCur->nPos >= pMap->nEntry ){
+				return 0;
+			}
+			iPos = pCur->bReverse ? pMap->nEntry - 1 - pCur->nPos : pCur->nPos;
+			pCur->nPos++;
+			pElem->pNode = 0;
+			pElem->nSlot = pMap->aVec[iPos];
+			pElem->iKey = (sxi64)iPos;
+			return 1;
+		}
+		/* turned into nodes since the last step: on from the same position */
+		pCur->bVec = 0;
+		if( pCur->nPos >= pMap->nEntry ){
+			pCur->pNext = 0;
+		}else{
+			pCur->pNext = HashmapNodeAtPos(&(*pMap),
+				pCur->bReverse ? pMap->nEntry - 1 - pCur->nPos : pCur->nPos);
+		}
+	}
+	pNode = pCur->pNext;
+	if( pNode == 0 ){
+		return 0;
+	}
+	pCur->pNext = pCur->bReverse ? pNode->pNext : pNode->pPrev; /* (the links run backwards) */
+	pCur->nPos++;
+	pElem->pNode = pNode;
+	pElem->nSlot = pNode->nValIdx;
+	pElem->iKey = pNode->iType == HASHMAP_INT_NODE ? pNode->xKey.iKey : 0;
+	return 1;
+}
+PH7_PRIVATE ph7_value * PH7_HashmapElemValue(ph7_hashmap *pMap,ph7_hashmap_elem *pElem)
+{
+	return (ph7_value *)PH7_MemObjAt(&pMap->pVm->aMemObj,pElem->nSlot);
+}
+PH7_PRIVATE void PH7_HashmapElemKey(ph7_hashmap_elem *pElem,ph7_value *pKey)
+{
+	PH7_HashmapStepKey(pElem->pNode,pElem->iKey,pKey);
+}
+/* Is the element's slot held by its array and nothing else (the cycle collector's question)? */
+PH7_PRIVATE int PH7_HashmapElemOwned(ph7_hashmap *pMap,ph7_hashmap_elem *pElem)
+{
+	if( pElem->pNode ){
+		return -1; /* the node form: the caller asks the table about the node */
+	}
+	return PH7_VmSlotVecSole(pMap->pVm,pElem->nSlot);
+}
+/* PH7_HashmapCopyElem for an element of either form. */
+PH7_PRIVATE sxi32 PH7_HashmapCopyElemOf(ph7_hashmap *pDest,ph7_value *pKey,ph7_hashmap *pSrc,ph7_hashmap_elem *pElem)
+{
+	if( pElem->pNode ){
+		return PH7_HashmapCopyElem(&(*pDest),pKey,pElem->pNode);
+	}
+	if( PH7_MemObjAt(&pSrc->pVm->aMemObj,pElem->nSlot) == 0 ){
+		return SXRET_OK;
+	}
+	return HashmapCopySlot(&(*pDest),pKey,pElem->nSlot,HashmapVecSlotIsRef(&(*pSrc),pElem->nSlot));
+}
+/* HashmapInsertNode for an element of either form. */
+PH7_PRIVATE sxi32 PH7_HashmapInsertElem(ph7_hashmap *pDest,ph7_hashmap *pSrc,ph7_hashmap_elem *pElem,int bPreserve)
+{
+	ph7_value *pObj;
+	if( pElem->pNode ){
+		return HashmapInsertNode(&(*pDest),pElem->pNode,bPreserve);
+	}
+	pObj = (ph7_value *)PH7_MemObjAt(&pSrc->pVm->aMemObj,pElem->nSlot);
+	if( pObj == 0 ){
+		return SXERR_EMPTY;
+	}
+	if( HashmapVecSlotIsRef(&(*pSrc),pElem->nSlot) ){
+		ph7_value sKey;
+		sxi32 rc;
+		if( !bPreserve ){
+			return HashmapInsertByRef(&(*pDest),0 /* auto index */,pElem->nSlot);
+		}
+		PH7_MemObjInitFromInt(pDest->pVm,&sKey,pElem->iKey);
+		rc = HashmapInsertByRef(&(*pDest),&sKey,pElem->nSlot);
+		PH7_MemObjRelease(&sKey);
+		return rc;
+	}
+	if( !bPreserve ){
+		return HashmapInsert(&(*pDest),0,pObj);
+	}
+	return HashmapKeepIntKey(&(*pDest),pElem->iKey,pObj,0,FALSE);
+}
+/*
+ * array_pop(): the last element goes, its value handed to pCtx's result first.
+ * php GIVES THE INDEX BACK: when the popped element carries the highest
+ * auto-assigned int key, nNextFreeElement steps down with it, so the next `$a[] =`
+ * reuses the slot just vacated. Without it a push/pop stack -- `$stack[] = $n` on
+ * the way in, `array_pop($stack)` on the way out -- grows a hole on every cycle:
+ * after one pop, `$stack[count($stack)-1]` reads a key that is not there any more
+ * (nikic/php-parser's ParentConnectingVisitor is exactly that stack, and every
+ * traversal warned). Only the top index is given back, and only when it IS the
+ * top: `unset($a[2])` leaves the counter alone in php too. A vector stays one --
+ * without its last element its keys are still 0..n-1 -- and its pointer, on key 0,
+ * is where php's rewind puts it.
+ */
+PH7_PRIVATE void PH7_HashmapPopLast(ph7_context *pCtx,ph7_hashmap *pMap)
+{
+	ph7_hashmap_node *pLast;
+	ph7_value *pObj;
+	if( pMap->nEntry < 1 ){
+		ph7_result_null(pCtx);
+		return;
+	}
+	if( pMap->bVec ){
+		sxu32 nSlot = pMap->aVec[pMap->nEntry - 1];
+		pObj = (ph7_value *)PH7_MemObjAt(&pMap->pVm->aMemObj,nSlot);
+		if( pObj ){
+			ph7_result_value(pCtx,pObj);
+		}else{
+			ph7_result_null(pCtx);
+		}
+		if( (sxi64)pMap->nEntry - 1 == pMap->iNextIdx - 1 ){
+			pMap->iNextIdx--;
+		}
+		/* the element leaves the array before its value goes (PH7_HashmapUnlinkNode) */
+		pMap->nEntry--;
+		PH7_VmSlotVecRelease(pMap->pVm,nSlot);
+		return;
+	}
+	pLast = pMap->pTail;
+	pObj = HashmapExtractNodeValue(pLast);
+	if( pObj ){
+		/* Node value */
+		ph7_result_value(pCtx,pObj);
+		if( pLast->iType == HASHMAP_INT_NODE
+		 && pLast->xKey.iKey == pMap->iNextIdx - 1 ){
+			pMap->iNextIdx--;
+		}
+		/* Unlink the node */
+		PH7_HashmapUnlinkNode(pLast,TRUE);
+	}else{
+		ph7_result_null(pCtx);
+	}
+	/* Reset the cursor */
+	pMap->pCurNode = PH7_HashmapFirst(pMap);
 }
 /*
  * Insert a given key and it's associated value (foreign index) in the given
