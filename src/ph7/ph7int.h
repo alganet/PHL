@@ -4394,6 +4394,11 @@ struct VmRefObj
                                 * (`$q->p =& $o->p` binding to $o's slot). It counts as one
                                 * holder of its own, the last counted pin going back leaves the
                                 * slot KEEP, and PH7_VmSlotDropOwnerHold is what clears it. */
+#define VM_REF_VEC_HOLD   0x008 /* An element of an array kept in the vector form (hashmap.c)
+                                * holds the slot: the one holder the table counts without a
+                                * node to name. NOT a pin -- PH7_VmSlotKeepPinned never answers
+                                * it, since a pin says the slot lives for good and an element
+                                * goes with its array -- and only PH7_VmSlotVec* change it. */
 /*
  * apRefObj[nIdx] is ONE TAGGED WORD, not a pointer to a record.
  *
@@ -4424,8 +4429,9 @@ struct VmRefObj
 #define VM_REF_TAG_NODE    2  /* a ph7_hashmap_node * */
 #define VM_REF_TAG_MARK    3  /* no pointer: pin count and flags in the upper bits */
 #define VM_REF_MARK_KEEP   0x4        /* bit 2 of a MARK word: VM_REF_IDX_KEEP */
-#define VM_REF_MARK_PIN    0x8        /* bit 3 and up: the counted pin */
-#define VM_REF_MARK_PINMAX 0x0FFFFFFF /* a pin count past this promotes to a record */
+#define VM_REF_MARK_VEC    0x8        /* bit 3 of a MARK word: VM_REF_VEC_HOLD */
+#define VM_REF_MARK_PIN    0x10       /* bit 4 and up: the counted pin */
+#define VM_REF_MARK_PINMAX 0x07FFFFFF /* a pin count past this promotes to a record */
 /* The tag of a word. Only the low two bits are read, so the cast may narrow. */
 #define VM_REF_TAGOF(W)    (SX_PTR_TO_INT(W) & VM_REF_TAG_MASK)
 /* VmObEntry struct moved to ph7int.h */
@@ -9010,6 +9016,7 @@ PH7_PRIVATE void PH7_VmReleaseUnheldSlot(ph7_vm *pVm,sxu32 nIdx);
 PH7_PRIVATE void PH7_VmSlotVecHold(ph7_vm *pVm,sxu32 nIdx);
 PH7_PRIVATE void PH7_VmSlotVecToNode(ph7_vm *pVm,sxu32 nIdx,ph7_hashmap_node *pNode);
 PH7_PRIVATE void PH7_VmSlotVecRelease(ph7_vm *pVm,sxu32 nIdx);
+PH7_PRIVATE int PH7_VmSlotVecHeld(ph7_vm *pVm,sxu32 nIdx);
 PH7_PRIVATE void PH7_VmRebindVarSlot(ph7_vm *pVm,VmFrame *pFrame,SyHashEntry *pEntry,
 	const char *zName,sxu32 nByte,sxu32 nIdx);
 PH7_PRIVATE void PH7_VmBindVarSlot(ph7_vm *pVm,VmFrame *pFrame,const char *zName,sxu32 nByte,
@@ -10278,6 +10285,7 @@ PH7_PRIVATE void PH7_HashmapUnregisterForeachStep(ph7_hashmap *pMap,ph7_foreach_
 PH7_PRIVATE ph7_hashmap_node * PH7_HashmapGetNextEntry(ph7_hashmap *pMap);
 PH7_PRIVATE void PH7_HashmapExtractNodeValue(ph7_hashmap_node *pNode,ph7_value *pValue,int bStore);
 PH7_PRIVATE sxi32 PH7_HashmapLookupSlot(ph7_hashmap *pMap,ph7_value *pKey,sxu32 *pnSlot);
+PH7_PRIVATE sxi32 PH7_HashmapLastSlot(ph7_hashmap *pMap,sxu32 *pnSlot);
 PH7_PRIVATE void PH7_HashmapExtractSlotValue(ph7_hashmap *pMap,sxu32 nSlot,ph7_value *pValue,int bStore);
 PH7_PRIVATE int PH7_HashmapNodeIsRef(ph7_hashmap_node *pNode);
 PH7_PRIVATE void PH7_HashmapExtractNodeKey(ph7_hashmap_node *pNode,ph7_value *pKey);

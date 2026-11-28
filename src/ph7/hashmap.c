@@ -462,6 +462,20 @@ static sxi32 HashmapVecAppend(ph7_hashmap *pMap,sxu32 nIdx)
 	pMap->nEntry++;
 	return SXRET_OK;
 }
+/*
+ * The node at position iPos of a map that was walked as a vector and is not one any
+ * more -- a walk whose own step (a comparison, a store) turned it into nodes goes on
+ * from there. 0 past the end.
+ */
+static ph7_hashmap_node * HashmapNodeAtPos(ph7_hashmap *pMap,sxu32 iPos)
+{
+	ph7_hashmap_node *pNode = PH7_HashmapFirst(pMap);
+	while( pNode && iPos > 0 ){
+		pNode = pNode->pPrev; /* Reverse link */
+		iPos--;
+	}
+	return pNode;
+}
 /* The value of key iKey in a map in the vector form, or 0 when the key is not there. */
 static ph7_value * HashmapVecValue(ph7_hashmap *pMap,sxi64 iKey)
 {
@@ -1382,10 +1396,31 @@ PH7_PRIVATE int HashmapFindValue(
 	sxi32 rc;
 	sxu32 n;
 	/* Perform a linear search since we cannot sort the hashmap based on values */
-	pEntry = PH7_HashmapFirst(pMap);
-	n = pMap->nEntry;
 	PH7_MemObjInit(pMap->pVm,&sVal);
 	PH7_MemObjInit(pMap->pVm,&sNeedle);
+	n = 0;
+	if( pMap->bVec && ppNode == 0 ){
+		/* A vector answers from its slots -- while it stays one: a comparison can
+		 * run code that needs its nodes */
+		for( ; n < pMap->nEntry && pMap->bVec ; ++n ){
+			pVal = HashmapVecValue(&(*pMap),(sxi64)n);
+			if( pVal ){
+				PH7_MemObjLoad(pVal,&sVal);
+				PH7_MemObjLoad(pNeedle,&sNeedle);
+				rc = PH7_MemObjCmp(&sNeedle,&sVal,bStrict,0);
+				PH7_MemObjRelease(&sVal);
+				PH7_MemObjRelease(&sNeedle);
+				if( rc == 0 ){
+					return SXRET_OK;
+				}
+			}
+		}
+		if( n >= pMap->nEntry ){
+			return SXERR_NOTFOUND;
+		}
+	}
+	pEntry = n > 0 ? HashmapNodeAtPos(&(*pMap),n) : PH7_HashmapFirst(pMap);
+	n = pMap->nEntry - n;
 	for(;;){
 		if( n < 1 ){
 			break;
@@ -1827,10 +1862,35 @@ PH7_PRIVATE sxi32 HashmapMerge(ph7_hashmap *pSrc,ph7_hashmap *pDest)
 		 */
 		return SXRET_OK;
 	}
-	/* Point to the first inserted entry in the source */
-	pEntry = PH7_HashmapFirst(pSrc);
+	n = 0;
+	if( pSrc->bVec ){
+		/* A vector source appends slot by slot, as HashmapDuplicateNode appends an
+		 * int-keyed element -- up to an element that is a reference or the map
+		 * itself, which goes through the copy by reference and needs the node */
+		for( ; n < pSrc->nEntry && pSrc->bVec ; ++n ){
+			pVal = HashmapVecValue(&(*pSrc),(sxi64)n);
+			if( pVal == 0 ){
+				continue;
+			}
+			if( PH7_VmSlotHolderCount(pSrc->pVm,pSrc->aVec[n]) >= 2
+			 || ((pVal->iFlags & MEMOBJ_HASHMAP) && (ph7_hashmap *)pVal->x.pOther == pSrc) ){
+				break;
+			}else{
+				ph7_value sSafeVal = *pVal;
+				rc = HashmapInsert(&(*pDest),0,&sSafeVal);
+				if( rc != SXRET_OK ){
+					return rc;
+				}
+			}
+		}
+		if( n >= pSrc->nEntry ){
+			return SXRET_OK;
+		}
+	}
+	/* Point to the first entry not yet merged in the source */
+	pEntry = n > 0 ? HashmapNodeAtPos(&(*pSrc),n) : PH7_HashmapFirst(pSrc);
 	/* Perform the merge */
-	for( n = 0 ; n < pSrc->nEntry ; ++n ){
+	for( ; n < pSrc->nEntry ; ++n ){
 		/* Extract the node value */
 		pVal = HashmapExtractNodeValue(pEntry);
 		if( pVal ){
@@ -2649,6 +2709,22 @@ PH7_PRIVATE sxi32 PH7_HashmapLookupSlot(ph7_hashmap *pMap,ph7_value *pKey,sxu32 
 		return SXERR_NOTFOUND;
 	}
 	*pnSlot = pNode->nValIdx;
+	return SXRET_OK;
+}
+/* ...and the slot of the LAST element, for a door that has just appended it. */
+PH7_PRIVATE sxi32 PH7_HashmapLastSlot(ph7_hashmap *pMap,sxu32 *pnSlot)
+{
+	if( pMap->nEntry < 1 ){
+		return SXERR_NOTFOUND;
+	}
+	if( pMap->bVec ){
+		*pnSlot = pMap->aVec[pMap->nEntry - 1];
+		return SXRET_OK;
+	}
+	if( pMap->pTail == 0 ){
+		return SXERR_NOTFOUND;
+	}
+	*pnSlot = pMap->pTail->nValIdx;
 	return SXRET_OK;
 }
 /*

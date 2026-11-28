@@ -13173,6 +13173,9 @@ static void * VmRefMarkWord(sxu32 nPin,sxi32 iFlags)
 	if( iFlags & VM_REF_IDX_KEEP ){
 		iWord |= VM_REF_MARK_KEEP;
 	}
+	if( iFlags & VM_REF_VEC_HOLD ){
+		iWord |= VM_REF_MARK_VEC;
+	}
 	iWord |= (int)(nPin * VM_REF_MARK_PIN);
 	return SX_INT_TO_PTR(iWord);
 }
@@ -13184,6 +13187,13 @@ static int VmRefMarkKeep(void *pWord)
 {
 	return (SX_PTR_TO_INT(pWord) & VM_REF_MARK_KEEP) != 0;
 }
+static int VmRefMarkVec(void *pWord)
+{
+	return (SX_PTR_TO_INT(pWord) & VM_REF_MARK_VEC) != 0;
+}
+/* A MARK word rewritten from an old one keeps the old one's vector hold: that holder
+ * is not the rewriting door's to give back. */
+#define VmRefMarkWithVec(W,OLD) SX_INT_TO_PTR(SX_PTR_TO_INT(W) | (SX_PTR_TO_INT(OLD) & VM_REF_MARK_VEC))
 /*
  * Allocate a new reference record.
  *
@@ -13410,7 +13420,8 @@ static VmRefObj * VmRefMaterialize(ph7_vm *pVm,sxu32 nIdx)
 			break;
 		default: /* VM_REF_TAG_MARK */
 			pRef->nPin = VmRefMarkPin(pWord);
-			pRef->iFlags = VmRefMarkKeep(pWord) ? VM_REF_IDX_KEEP : 0;
+			pRef->iFlags = (VmRefMarkKeep(pWord) ? VM_REF_IDX_KEEP : 0)
+				| (VmRefMarkVec(pWord) ? VM_REF_VEC_HOLD : 0);
 			break;
 		}
 	}
@@ -13593,17 +13604,21 @@ PH7_PRIVATE sxu32 PH7_VmSlotHolderCount(ph7_vm *pVm,sxu32 nIdx)
 	}
 	case VM_REF_TAG_MARK: {
 		sxu32 nPin = VmRefMarkPin(pWord);
+		sxu32 nVec = VmRefMarkVec(pWord) ? 1 : 0; /* a vector element's own hold */
 		if( nPin > 0 ){
-			return nPin;
+			return nPin + nVec;
 		}
 		/* A permanent pin -- a `use (&$x)` capture, a static, an enum case. It is the
 		 * reason the slot is alive, so it counts as a holder: `$o->p = &$a[0]` leaves
 		 * that element a reference for as long as the property aliases it, exactly as
 		 * php's refcount does. */
-		return VmRefMarkKeep(pWord) ? 1 : 0;
+		return (VmRefMarkKeep(pWord) ? 1 : 0) + nVec;
 	}
 	default: {
 		VmRefObj *pRef = (VmRefObj *)pWord;
+		if( pRef->iFlags & VM_REF_VEC_HOLD ){
+			nLive++;
+		}
 		if( pRef->nPin > 0 ){
 			nLive += pRef->nPin;
 			if( pRef->iFlags & VM_REF_OWNER_KEEP ){
@@ -13884,7 +13899,7 @@ PH7_PRIVATE void VmPinMemObjSlot(ph7_vm *pVm,sxu32 nIdx)
 	VmDropFrameLocalSlot(&(*pVm),nIdx);
 	pWord = VmRefWord(&(*pVm),nIdx);
 	if( pWord != 0 && VM_REF_TAGOF(pWord) == VM_REF_TAG_MARK ){
-		VmRefWordSet(&(*pVm),nIdx,VmRefMarkWord(VmRefMarkPin(pWord),VM_REF_IDX_KEEP));
+		VmRefWordSet(&(*pVm),nIdx,VmRefMarkWithVec(VmRefMarkWord(VmRefMarkPin(pWord),VM_REF_IDX_KEEP),pWord));
 		return;
 	}
 	if( pWord == 0 ){
@@ -13935,7 +13950,7 @@ PH7_PRIVATE void VmPinMemObjSlotCounted(ph7_vm *pVm,sxu32 nIdx)
 	if( pWord != 0 && VM_REF_TAGOF(pWord) == VM_REF_TAG_MARK ){
 		sxu32 nPin = VmRefMarkPin(pWord);
 		if( nPin < VM_REF_MARK_PINMAX ){
-			VmRefWordSet(&(*pVm),nIdx,VmRefMarkWord(nPin + 1,VM_REF_IDX_KEEP));
+			VmRefWordSet(&(*pVm),nIdx,VmRefMarkWithVec(VmRefMarkWord(nPin + 1,VM_REF_IDX_KEEP),pWord));
 			return;
 		}
 	}
@@ -13968,7 +13983,7 @@ PH7_PRIVATE void VmUnpinMemObjSlot(ph7_vm *pVm,sxu32 nIdx)
 			return;
 		}
 		nPin--;
-		VmRefWordSet(&(*pVm),nIdx,VmRefMarkWord(nPin,nPin < 1 ? 0 : VM_REF_IDX_KEEP));
+		VmRefWordSet(&(*pVm),nIdx,VmRefMarkWithVec(VmRefMarkWord(nPin,nPin < 1 ? 0 : VM_REF_IDX_KEEP),pWord));
 		if( nPin < 1 ){
 			PH7_VmReleaseUnheldSlot(&(*pVm),nIdx);
 		}
@@ -14048,7 +14063,7 @@ PH7_PRIVATE int PH7_VmSlotDropOwnerHold(ph7_vm *pVm,sxu32 nIdx)
 	}
 	if( VM_REF_TAGOF(pWord) == VM_REF_TAG_MARK ){
 		if( VmRefMarkPin(pWord) == 0 ){
-			VmRefWordSet(&(*pVm),nIdx,VmRefMarkWord(0,0));
+			VmRefWordSet(&(*pVm),nIdx,VmRefMarkWithVec(VmRefMarkWord(0,0),pWord));
 		}
 	}else if( VM_REF_TAGOF(pWord) == VM_REF_TAG_FULL ){
 		pRef = (VmRefObj *)pWord;
@@ -14130,35 +14145,75 @@ PH7_PRIVATE void PH7_VmReleaseUnheldSlot(ph7_vm *pVm,sxu32 nIdx)
 }
 /*
  * The slot of an element an array keeps in its VECTOR form (hashmap.c), where no node
- * exists to be the holder a NODE word names. The map's hold is a permanent pin instead
- * -- the same hold a declared property keeps on its own value slot: the table counts
- * it (PH7_VmSlotHolderCount answers 1, what the node word would have answered) without
- * naming it, and anything that binds to the slot later binds beside it.
+ * exists to be the holder a NODE word names. The map's hold is its own kind of holder
+ * instead (VM_REF_VEC_HOLD): the table counts it -- PH7_VmSlotHolderCount answers 1
+ * for it, what the node word would have answered -- and anything that binds to the
+ * slot later binds beside it. It is deliberately NOT a pin: a door that asks whether
+ * a slot is pinned for good (a by-reference return, a closure's capture) must still
+ * take its own hold on an element, which goes when its array does.
  */
-#define VM_REF_VEC_WORD (VM_REF_TAG_MARK|VM_REF_MARK_KEEP)
+#define VM_REF_VEC_WORD (VM_REF_TAG_MARK|VM_REF_MARK_VEC)
 PH7_PRIVATE void PH7_VmSlotVecHold(ph7_vm *pVm,sxu32 nIdx)
 {
 	VmRefObj *pRef;
+	void *pWord;
 	if( VmRefTableGrow(&(*pVm),nIdx) != SXRET_OK ){
 		return;
 	}
-	if( pVm->apRefObj[nIdx] == 0 ){
+	pWord = pVm->apRefObj[nIdx];
+	if( pWord == 0 ){
 		/* A freshly reserved slot: its cell is always empty */
 		VmRefWordSet(&(*pVm),nIdx,SX_INT_TO_PTR(VM_REF_VEC_WORD));
 		return;
 	}
+	if( VM_REF_TAGOF(pWord) == VM_REF_TAG_MARK ){
+		VmRefWordSet(&(*pVm),nIdx,SX_INT_TO_PTR(SX_PTR_TO_INT(pWord) | VM_REF_MARK_VEC));
+		return;
+	}
 	pRef = VmRefMaterialize(&(*pVm),nIdx);
 	if( pRef ){
-		pRef->iFlags |= VM_REF_IDX_KEEP;
+		pRef->iFlags |= VM_REF_VEC_HOLD;
 	}
 }
-/* ...the vector turns into nodes: pNode takes over the map's hold. */
+/* Does a vector element hold the slot? */
+PH7_PRIVATE int PH7_VmSlotVecHeld(ph7_vm *pVm,sxu32 nIdx)
+{
+	void *pWord;
+	if( nIdx == SXU32_HIGH ){
+		return 0;
+	}
+	pWord = VmRefWord(&(*pVm),nIdx);
+	if( pWord == 0 ){
+		return 0;
+	}
+	if( VM_REF_TAGOF(pWord) == VM_REF_TAG_MARK ){
+		return VmRefMarkVec(pWord);
+	}
+	if( VM_REF_TAGOF(pWord) == VM_REF_TAG_FULL ){
+		return (((VmRefObj *)pWord)->iFlags & VM_REF_VEC_HOLD) != 0;
+	}
+	return 0;
+}
+/* The vector element lets go of the slot (the slot itself is the caller's business). */
+static void VmSlotVecDrop(ph7_vm *pVm,sxu32 nIdx)
+{
+	void *pWord = VmRefWord(&(*pVm),nIdx);
+	if( pWord == 0 ){
+		return;
+	}
+	if( VM_REF_TAGOF(pWord) == VM_REF_TAG_MARK ){
+		VmRefWordSet(&(*pVm),nIdx,SX_INT_TO_PTR(SX_PTR_TO_INT(pWord) & ~VM_REF_MARK_VEC));
+	}else if( VM_REF_TAGOF(pWord) == VM_REF_TAG_FULL ){
+		((VmRefObj *)pWord)->iFlags &= ~VM_REF_VEC_HOLD;
+	}
+}
+/* ...the vector turns into nodes: pNode takes over the element's hold. */
 PH7_PRIVATE void PH7_VmSlotVecToNode(ph7_vm *pVm,sxu32 nIdx,ph7_hashmap_node *pNode)
 {
 	if( nIdx < pVm->nRefSize && SX_PTR_TO_INT(pVm->apRefObj[nIdx]) == VM_REF_VEC_WORD ){
 		VmRefWordSet(&(*pVm),nIdx,0); /* held by the map alone: the node is all it needs */
 	}else{
-		(void)PH7_VmSlotDropOwnerHold(&(*pVm),nIdx);
+		VmSlotVecDrop(&(*pVm),nIdx);
 	}
 	PH7_VmRefObjInstall(&(*pVm),nIdx,0,pNode,0);
 }
@@ -14166,7 +14221,8 @@ PH7_PRIVATE void PH7_VmSlotVecToNode(ph7_vm *pVm,sxu32 nIdx,ph7_hashmap_node *pN
  * still holds the slot (PH7_HashmapUnlinkNode explains why that must be honoured). */
 PH7_PRIVATE void PH7_VmSlotVecRelease(ph7_vm *pVm,sxu32 nIdx)
 {
-	if( PH7_VmSlotDropOwnerHold(&(*pVm),nIdx) ){
+	VmSlotVecDrop(&(*pVm),nIdx);
+	if( PH7_VmSlotHolderCount(&(*pVm),nIdx) > 0 || PH7_VmSlotKeepPinned(&(*pVm),nIdx) ){
 		return;
 	}
 	PH7_VmUnsetMemObj(&(*pVm),nIdx,TRUE);

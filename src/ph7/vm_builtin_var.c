@@ -171,6 +171,11 @@ PH7_PRIVATE sxi32 VmUnsetVarByName(ph7_vm *pVm,VmFrame *pFrame,const char *zName
 PH7_PRIVATE sxi32 PH7_VmUnsetMemObj(ph7_vm *pVm,sxu32 nObjIdx,int bForce)
 {
 	ph7_value *pObj;
+	if( PH7_VmSlotVecHeld(&(*pVm),nObjIdx) ){
+		/* An element of an array kept as a vector: the array still lists the slot,
+		 * and only the array lets it go (PH7_VmSlotVecRelease) */
+		return SXRET_OK;
+	}
 	pObj = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nObjIdx);
 	if( pObj ){
 		/* Release the object */

@@ -1375,10 +1375,10 @@ static VmOpRc VmExecOpStoreIdxRefBody(ph7_vm *pVm,VmExecState *pState,VmInstr *p
 			 * enforces the declared type on this store as on `$o->i = v`, in the
 			 * "reference held by property" sentence, and the assignment answers the
 			 * coerced value. PHL wrote through it unchecked. */
-			ph7_hashmap_node *pTypedNode = 0;
-			if( PH7_HashmapLookup(pMap,pKey,&pTypedNode) == SXRET_OK && pTypedNode
-			 && PH7_VM_STORE_FILTERED(pVm,pTypedNode->nValIdx) ){
-				sxi32 rcT = VmEnforcePropertyTypeOnStore(&(*pVm),pTypedNode->nValIdx,pTos,
+			sxu32 nTypedSlot = 0;
+			if( PH7_HashmapLookupSlot(pMap,pKey,&nTypedSlot) == SXRET_OK
+			 && PH7_VM_STORE_FILTERED(pVm,nTypedSlot) ){
+				sxi32 rcT = VmEnforcePropertyTypeOnStore(&(*pVm),nTypedSlot,pTos,
 					VM_TYPED_STORE_VIA_REF);
 				if( rcT != SXRET_OK ){
 					PH7_MemObjRelease(pKey);
@@ -2095,7 +2095,7 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				pMap = (ph7_hashmap *)pTos->x.pOther;
 				PH7_MemObjInit(&(*pVm),&idxProbe);
 				PH7_MemObjStore(pIdx,&idxProbe);
-				if( PH7_HashmapLookup(pMap,&idxProbe,&pNode) == SXRET_OK
+				if( PH7_HashmapLookup(pMap,&idxProbe,0) == SXRET_OK
 				 && !PH7_HashmapCowShared(&(*pVm),pTos) ){
 					bDefer = 0; /* present key: fall through and read it as an aliasable slot */
 				}else{
@@ -3098,11 +3098,14 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 		/* Point to the hashmap */
 		pMap = (ph7_hashmap *)pTos->x.pOther;
 		if( pIdx ){
-			/* Load the desired entry: a plain read wants only its value slot */
-			if( iP2 == 0 ){
-				rc = PH7_HashmapLookupSlot(pMap,pIdx,&nSlot);
-			}else{
+			/* Load the desired entry. Only unset() needs its NODE (to unlink
+			 * it); every other context works on the value slot, which is all a
+			 * list kept without nodes can hand out. */
+			pNode = 0;
+			if( iP2 == VM_IDX_CTX_UNSET ){
 				rc = PH7_HashmapLookup(pMap,pIdx,&pNode);
+			}else{
+				rc = PH7_HashmapLookupSlot(pMap,pIdx,&nSlot);
 			}
 		}
 		if( iP2 == 3 ){
@@ -3115,8 +3118,8 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 			 * use iP2 == 1 (eager separation), which keeps the cascade
 			 * correct for the outermost write. */
 			int needWrite = (rc != SXRET_OK);
-			if( !needWrite && pNode ){
-				ph7_value *pVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pNode->nValIdx);
+			if( !needWrite ){
+				ph7_value *pVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nSlot);
 				if( pVal == 0 || (pVal->iFlags & MEMOBJ_NULL) ){
 					needWrite = 1;
 				}
@@ -3124,11 +3127,11 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 			if( needWrite ){
 				PH7_HashmapCowSeparate(&(*pVm),pTos);
 				if( pMap != (ph7_hashmap *)pTos->x.pOther ){
-					/* The map was actually copied — re-lookup so pNode points
-					 * into the new map's storage. */
+					/* The map was actually copied — re-lookup so nSlot is
+					 * the new map's element. */
 					pMap = (ph7_hashmap *)pTos->x.pOther;
 					if( pIdx ){
-						rc = PH7_HashmapLookup(pMap,pIdx,&pNode);
+						rc = PH7_HashmapLookupSlot(pMap,pIdx,&nSlot);
 					}
 				}
 			}
@@ -3156,9 +3159,9 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 			if( rc == SXRET_OK ){
 				/* Point to the last inserted entry -- which a new global is not:
 				 * VmGlobalsPlaceCv may have moved it to its compiled place. */
-				pNode = PH7_HashmapLast(pMap);
+				PH7_HashmapLastSlot(pMap,&nSlot);
 				if( pMap == pVm->pGlobal && pIdx ){
-					PH7_HashmapLookup(pMap,pIdx,&pNode);
+					PH7_HashmapLookupSlot(pMap,pIdx,&nSlot);
 				}
 			}else{
 				/* An append lvalue (`$a[][...] = v`) whose saturated auto-index
@@ -3499,13 +3502,13 @@ PH7_PRIVATE VmOpRc VmExecOpLoadList(ph7_vm *pVm,VmExecState *pState,VmInstr *pIn
 #endif
 	if( pEntry[-1].iFlags & MEMOBJ_HASHMAP ){
 		ph7_hashmap *pMap = (ph7_hashmap *)pEntry[-1].x.pOther;
-		ph7_hashmap_node *pNode;
+		sxu32 nSlot = 0;
 		ph7_value sKey,*pObj;
 		/* Start Copying */
 		PH7_MemObjInitFromInt(&(*pVm),&sKey,0);
 		while( pEntry <= pTos ){
 			if( pEntry->nIdx != SXU32_HIGH /* Variable not constant */  ){
-				rc = PH7_HashmapLookup(pMap,&sKey,&pNode);
+				rc = PH7_HashmapLookupSlot(pMap,&sKey,&nSlot);
 				if( (pObj = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pEntry->nIdx)) != 0 ){
 					int bTyped = PH7_VM_STORE_FILTERED(pVm,pEntry->nIdx);
 					if( rc != SXRET_OK ){
@@ -3516,8 +3519,8 @@ PH7_PRIVATE VmOpRc VmExecOpLoadList(ph7_vm *pVm,VmExecState *pState,VmInstr *pIn
 					}
 					if( !bTyped ){
 						if( rc == SXRET_OK ){
-							/* Store node value */
-							PH7_HashmapExtractNodeValue(pNode,pObj,TRUE);
+							/* Store the element's value */
+							PH7_HashmapExtractSlotValue(pMap,nSlot,pObj,TRUE);
 						}else{
 							PH7_MemObjRelease(pObj);
 						}
@@ -3531,7 +3534,7 @@ PH7_PRIVATE VmOpRc VmExecOpLoadList(ph7_vm *pVm,VmExecState *pState,VmInstr *pIn
 						ph7_value sVal;
 						PH7_MemObjInit(&(*pVm),&sVal);
 						if( rc == SXRET_OK ){
-							PH7_HashmapExtractNodeValue(pNode,&sVal,TRUE);
+							PH7_HashmapExtractSlotValue(pMap,nSlot,&sVal,TRUE);
 						}
 						rcEnforce = VmEnforcePropertyTypeOnStore(&(*pVm),pEntry->nIdx,&sVal,0);
 						if( rcEnforce != SXRET_OK ){
