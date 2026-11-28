@@ -571,6 +571,37 @@ PH7_PRIVATE sxi32 PH7_VmArrayKeyArg(ph7_context *pCtx,ph7_value *pKey,int iWordi
 	return SXRET_OK;
 }
 /*
+ * An explicit key of an array LITERAL, checked as php's ADD_ARRAY_ELEMENT checks
+ * it when the pair is inserted: an object or an array is the TypeError, a
+ * resource warns and becomes its id, null deprecates and becomes "", a lossy
+ * float is the scope policy's TypeError (php deprecates it). pKey is rewritten
+ * in place so the insert that follows has nothing left to say. Answers SXRET_OK,
+ * or the status of the throw (PH7_EXCEPTION / PH7_ABORT).
+ */
+PH7_PRIVATE sxi32 PH7_VmArrayLiteralKey(ph7_vm *pVm,ph7_value *pKey)
+{
+	SyBlob sMsg;
+	if( pKey->iFlags & MEMOBJ_AUX_NOKEY ){
+		return SXRET_OK;
+	}
+	if( VmOffsetTypeRejected(&(*pVm),pKey,0,&sMsg) ){
+		return VmThrowBuiltinError(&(*pVm),"TypeError",sizeof("TypeError")-1,&sMsg)
+			== PH7_ABORT ? PH7_ABORT : PH7_EXCEPTION;
+	}
+	PH7_VmOffsetResourceWarn(&(*pVm),pKey);
+	if( pKey->iFlags & MEMOBJ_NULL ){
+		PH7_VmNullOffsetDeprecate(&(*pVm),pKey);
+		PH7_MemObjToString(pKey);
+	}else if( PH7_VmFloatKeyLossy(&(*pVm),pKey) ){
+		const char *zErr = "Cannot access offset of type float on array";
+		SyBlobInit(&sMsg,&pVm->sAllocator);
+		SyBlobAppend(&sMsg,zErr,(sxu32)SyStrlen(zErr));
+		return VmThrowBuiltinError(&(*pVm),"TypeError",sizeof("TypeError")-1,&sMsg)
+			== PH7_ABORT ? PH7_ABORT : PH7_EXCEPTION;
+	}
+	return SXRET_OK;
+}
+/*
  * Does this string START with an integer php's is_numeric_string would answer
  * IS_LONG for? Returns 0 when it does not — no digits at all ("", "-", "p"), a
  * FLOAT-shaped prefix ("1.5", ".5", "1.", "1e2", "1E2x") or a run that overflows
@@ -3338,46 +3369,17 @@ PH7_PRIVATE VmOpRc VmExecOpLoadMap(ph7_vm *pVm,VmExecState *pState,VmInstr *pIns
 				}
 			}else{
 				sxi32 rcIns;
-				/* An explicit key in an array LITERAL gets the same php diagnostics a
-				 * subscript does — a float key that truncates deprecates, and so does an
-				 * explicit null key. Only the subscript sites (LOAD_IDX/STORE_IDX) used to
-				 * emit these, so `[1.5 => "v"]` and `[null => "v"]` were silent. A key that
-				 * is ABSENT (auto-index) is a NULL slot here, not a null key, so the
-				 * MEMOBJ_NULL check below is what tells the two apart. */
-					if( (pEntry->iFlags & MEMOBJ_AUX_NOKEY) == 0 ){
-						/* An object/array literal key is php's TypeError, a resource one
-						 * warns and becomes its id — same rules as a subscript. */
-						SyBlob sTypeMsg;
-						if( VmOffsetTypeRejected(&(*pVm),pEntry,0,&sTypeMsg) ){
-							/* ...and the literal ends there, as php's does at the
-							 * pair that threw: the throw is routed like a spread
-							 * refusal's, never parked while later pairs go on to
-							 * throw into a handler the first one already used */
-							rcSpread = VmThrowBuiltinError(&(*pVm),"TypeError",sizeof("TypeError")-1,&sTypeMsg)
-								== PH7_ABORT ? PH7_ABORT : PH7_EXCEPTION;
-							break;
-						}else{
-							PH7_VmOffsetResourceWarn(&(*pVm),pEntry);
-						}
-						/* php DEPRECATES a null literal key (then normalizes to "") and
-						 * rejects nothing there; PHL matches that (deprecate + fall
-						 * through, PH7_HashmapInsert casts NULL->""). A lossy-FLOAT
-						 * literal key still rejects with a TypeError — the recorded
-						 * non-deprecated-surface policy, same as the subscript site. */
-						int bNull = (pEntry->iFlags & MEMOBJ_NULL) != 0;
-						int bLossyFloat = PH7_VmFloatKeyLossy(&(*pVm),pEntry);
-						if( bNull ){
-							PH7_VmNullOffsetDeprecate(&(*pVm),pEntry);
-						}else if( bLossyFloat ){
-							const char *zErr = "Cannot access offset of type float on array";
-							SyBlob sErrMsg;
-							SyBlobInit(&sErrMsg,&pVm->sAllocator);
-							SyBlobAppend(&sErrMsg,zErr,(sxu32)SyStrlen(zErr));
-							rcSpread = VmThrowBuiltinError(&(*pVm),"TypeError",sizeof("TypeError")-1,&sErrMsg)
-								== PH7_ABORT ? PH7_ABORT : PH7_EXCEPTION;
-							break;
-						}
-					}
+				/* An explicit key: the pair's own diagnostics, unless a key check
+				 * after the pair (OP_NOOP PH7_NOOP_ARRAYKEY) already ran them and
+				 * left a plain key behind */
+				sxi32 rcKey = PH7_VmArrayLiteralKey(&(*pVm),pEntry);
+				if( rcKey != SXRET_OK ){
+					/* ...and the literal ends there, as php's does at the pair
+					 * that threw: routed like a spread refusal, never parked
+					 * while later pairs go on to throw */
+					rcSpread = rcKey;
+					break;
+				}
 				/* Standard insertion */
 				rcIns = PH7_HashmapInsert(pMap,
 					(pEntry->iFlags & MEMOBJ_AUX_NOKEY) ? 0 /* Automatic index assign */ : pEntry,

@@ -2532,6 +2532,9 @@ static int GenStateFoldsFrom(ph7_gen_state *pGen,sxu32 nFirst,int bSpread)
 		if( bSpread && pIn->iOp == PH7_OP_FLAG_SPREAD ){
 			continue;   /* (an array literal's own `...` marker) */
 		}
+		if( pIn->iOp == PH7_OP_NOOP && pIn->iP1 == PH7_NOOP_ARRAYKEY ){
+			continue;   /* (an array literal's key check) */
+		}
 		switch( pIn->iOp ){
 		case PH7_OP_LOADC:
 			/* A LOADC that still carries EXPAND is a NAME the runtime resolves --
@@ -3394,6 +3397,8 @@ PH7_PRIVATE void PH7_GenMarkConstExpr(ph7_gen_state *pGen,sxu32 nFirst)
 			pI->iP2 |= PH7_LOADMAP_CONSTEXPR;
 		}else if( pI->iOp == PH7_OP_FLAG_SPREAD ){
 			pI->iP1 = 1;        /* (the walker unpacks it, arrays only) */
+		}else if( pI->iOp == PH7_OP_NOOP && pI->iP1 == PH7_NOOP_ARRAYKEY ){
+			pI->iP1 = 0;        /* (the walker's LOAD_MAP checks its keys) */
 		}else if( (pI->iOp == PH7_OP_MEMBER && pI->iP1 == 0) || pI->iOp == PH7_OP_LOAD_IDX ){
 			pI->bDiscard = 1;   /* VmInstr::bDiscard's third meaning */
 		}else if( pI->iOp == PH7_OP_MEMBER && pI->p3 == 0 && pI->iP1 != 2 && pI->bRefSrc == 0 ){

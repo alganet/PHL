@@ -3302,6 +3302,16 @@ case PH7_OP_JNZ:
  * destination.
  */
 case PH7_OP_NOOP:
+	if( pInstr->iP1 == PH7_NOOP_ARRAYKEY ){
+		/* an array literal's explicit key, checked as its pair is inserted:
+		 * a refusal ends the literal here, before the pairs after it run */
+		sxi32 rcKey = PH7_VmArrayLiteralKey(&(*pVm),&pTos[-1]);
+		if( rcKey != SXRET_OK ){
+			sxi32 rcRoute = SXRET_OK;
+			if( rcKey == PH7_ABORT ){ goto Abort; }
+			PH7_THROW_ROUTE_MIDEXPR(rcRoute)
+		}
+	}
 	break;
 /*
  * SNAPSHOT: P1 * *

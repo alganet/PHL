@@ -2073,6 +2073,22 @@ static int GenStateArrayKeyIsPlainVar(SyToken *pStart,SyToken *pEnd)
  * Assumes pGen->pIn points to the first content token and pGen->pEnd points
  * one past the last content token (i.e. the delimiters have been excluded).
  */
+/* Is the key [pKey,pEnd) one literal that is an int or a string with nothing to
+ * interpolate -- a key no insert can refuse, warn or deprecate for? */
+static int GenStateArrayKeyIsPlainLiteral(SyToken *pKey,SyToken *pEnd)
+{
+	if( &pKey[1] != pEnd ){
+		return 0;
+	}
+	if( pKey->nType & (PH7_TK_INTEGER|PH7_TK_SSTR) ){
+		return 1;
+	}
+	if( pKey->nType & PH7_TK_DSTR ){
+		sxu32 nPos;
+		return SyByteListFind(pKey->sData.zString,pKey->sData.nByte,"$\\",&nPos) != SXRET_OK;
+	}
+	return 0;
+}
 static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 {
 	sxi32 (*xValidator)(ph7_gen_state *,ph7_expr_node *); /* Expression tree validator callback */
@@ -2098,6 +2114,8 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 	sxu32 nBadLine = 0;  /* the first spread that folded to a non-array, if any */
 	char zBadGiven[64];
 	SyToken *pLastElem = 0; /* the first token of the element compiled last */
+	SyToken *pKeyTok = 0;   /* this pair's explicit key, when it is no plain literal */
+	SyToken *pValTok = 0;   /* ...and the first token of its value */
 	zBadGiven[0] = 0;
 	xValidator = 0;
 	for(;;){
@@ -2232,6 +2250,7 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 			 * operand: ADD_ARRAY_ELEMENT reads it itself, AFTER the value ran, so it
 			 * is compiled behind the value (below). */
 			pLateKey = GenStateArrayKeyIsPlainVar(pKey,pCur) ? pKey : 0;
+			pKeyTok = GenStateArrayKeyIsPlainLiteral(pKey,pCur) ? 0 : pKey;
 			if( pLateKey ){
 				pCur++; /* Jump the '=>' operator */
 				goto KeyDone;
@@ -2336,6 +2355,7 @@ KeyDone:
 		}
 		bAliasable = bAliasable || GenStateArrayEntryMayAlias(pCur,pGen->pIn);
 		nValFirst = PH7_VmInstrLength(pGen->pVm);
+		pValTok = pCur;
 		{
 			/* a by-reference entry is a `variable` to the end: a token that cannot
 			 * go on with it wants its dereference, not the literal's closer
@@ -2409,6 +2429,20 @@ KeyDone:
 			bAliasable = 1;
 			pLateKey = 0;
 		}
+		if( pKeyTok && !iSpread ){
+			/* php inserts the pair right here (ADD_ARRAY_ELEMENT), so a key it
+			 * refuses -- or warns or deprecates for -- says so before the pairs
+			 * after it run, at the element's line: its VALUE's, the first child
+			 * of php's element node. A plain literal key never says anything. */
+			sxu32 nKeyIdx;
+			if( PH7_VmEmitInstr(pGen->pVm,PH7_OP_NOOP,PH7_NOOP_ARRAYKEY,0,0,&nKeyIdx) == SXRET_OK ){
+				VmInstr *pKeyInstr = PH7_VmGetInstr(pGen->pVm,nKeyIdx);
+				if( pKeyInstr ){
+					pKeyInstr->nLine = (pValTok && pValTok < pGen->pIn ? pValTok : pKeyTok)->nLine;
+				}
+			}
+		}
+		pKeyTok = 0;
 		pGen->bRefElemIsThis = 0;
 		xValidator = 0;
 		iEmitRef = 0;

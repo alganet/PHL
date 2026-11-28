@@ -6410,6 +6410,10 @@ enum ph7_vm_op {
 #define PH7_CATCH_JMP_LEVELS(P1) ((sxu16)((sxu32)(P1) & 0xFFFFu))
 #define PH7_CATCH_JMP_CROSS(P1)  ((sxu16)(((sxu32)(P1) >> 16) & 0xFFFFu))
 /* LOAD_MAP.iP2 bit flags */
+#define PH7_NOOP_ARRAYKEY 0x4B4559 /* OP_NOOP's P1: check the explicit key of the array-literal pair
+                               * just pushed (TOS-1), at its line -- php inserts pair by pair. A value
+                               * no other operand carries: an instruction rewritten into a NOOP keeps
+                               * whatever P1 it had unless the rewrite clears it */
 #define PH7_LOADMAP_CONSTEXPR 0x01 /* The literal is part of a CONSTANT EXPRESSION: php evaluates it
                                     * by its own walker, which spreads an array and nothing else
                                     * (see PH7_GenMarkConstExpr) */
@@ -9506,6 +9510,7 @@ PH7_PRIVATE VmOpRc VmExecOpSubStore(ph7_vm *pVm,VmExecState *pState,VmInstr *pIn
 PH7_PRIVATE VmOpRc VmExecOpSub(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr);
 PH7_PRIVATE VmOpRc VmExecOpPowStore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr);
 PH7_PRIVATE void PH7_MemObjPow(ph7_value *pBase,ph7_value *pExp,ph7_value *pOut);
+PH7_PRIVATE sxi32 PH7_VmArrayLiteralKey(ph7_vm *pVm,ph7_value *pKey);
 PH7_PRIVATE VmOpRc VmExecOpLoadMap(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr);
 PH7_PRIVATE VmOpRc VmExecOpLoadIdx(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr);
 PH7_PRIVATE VmOpRc VmExecOpLoadClosure(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr);

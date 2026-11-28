@@ -848,8 +848,13 @@ static int OoSubstClassConstants(ph7_vm *pVm,SySet *pByteCode,SySet *pCopy,int b
 		aIn = (VmInstr *)SySetBasePtr(pCopy);
 		aIn[n].iP1 = 0;
 		aIn[n].iP2 = (sxi32)nIdx;
+		/* plain no-ops: a NOOP's P1 can be a flag (PH7_NOOP_ARRAYKEY) */
 		aIn[n+1].iOp = PH7_OP_NOOP;
+		aIn[n+1].iP1 = 0;
+		aIn[n+1].iP2 = 0;
 		aIn[n+2].iOp = PH7_OP_NOOP;
+		aIn[n+2].iP1 = 0;
+		aIn[n+2].iP2 = 0;
 		nSubst++;
 		n += 2;
 	}
