@@ -836,6 +836,10 @@ struct ph7_hashmap
 	                               * index left at nNumUsed then, which is exactly where the
 	                               * next append lands: the appended element becomes current.
 	                               * A pointer an internal walk left at 0 stays 0. */
+	sxu8 bVec;                    /* The VECTOR form: no nodes, the keys are 0..nEntry-1 and
+	                               * aVec[k] is key k's value slot. Only hashmap.c reads it
+	                               * or the two fields below -- see "The vector form" there. */
+	sxu32 nVecCap;                /* Slots aVec has room for */
 	sxi64 iMaxIntKey;             /* Upper bound on the integer keys this map has held. Read
 	                               * only to decide whether the auto-index advance has to
 	                               * SCAN for a free slot: it can find one occupied only when
@@ -861,11 +865,34 @@ struct ph7_hashmap
 									 * (per-step cursors — PH7_HashmapUnlinkNode
 									 * advances any cursor parked on a dying node,
 									 * node link re-arms parked cursors) */
+	sxu32 *aVec;                  /* The vector form's value slots (bVec) */
 };
-/* The entry walk's two ends, for every walker outside hashmap.c. */
-#define PH7_HashmapFirst(MAP) ((MAP)->pHead)
-#define PH7_HashmapLast(MAP)  ((MAP)->pTail)
-#define PH7_HashmapCur(MAP)   ((MAP)->pCurNode)
+/* Turn a map in the vector form into nodes (a no-op on one that already is). */
+PH7_PRIVATE void PH7_HashmapToNodes(ph7_hashmap *pMap);
+/* The entry walk's two ends and the internal pointer, for every walker outside
+ * hashmap.c. Each one answers a NODE, so a vector turns into nodes first: the walker
+ * never sees the form. */
+SX_STATIC_INLINE ph7_hashmap_node * PH7_HashmapFirst(ph7_hashmap *pMap)
+{
+	if( pMap->bVec ){
+		PH7_HashmapToNodes(pMap);
+	}
+	return pMap->pHead;
+}
+SX_STATIC_INLINE ph7_hashmap_node * PH7_HashmapLast(ph7_hashmap *pMap)
+{
+	if( pMap->bVec ){
+		PH7_HashmapToNodes(pMap);
+	}
+	return pMap->pTail;
+}
+SX_STATIC_INLINE ph7_hashmap_node * PH7_HashmapCur(ph7_hashmap *pMap)
+{
+	if( pMap->bVec ){
+		PH7_HashmapToNodes(pMap);
+	}
+	return pMap->pCurNode;
+}
 
 /*
  * Hashmap control flags.
@@ -8974,6 +9001,9 @@ PH7_PRIVATE int PH7_VmSlotDropOwnerHold(ph7_vm *pVm,sxu32 nIdx);
 PH7_PRIVATE void PH7_VmPinRefSource(ph7_vm *pVm,sxu32 nIdx);
 PH7_PRIVATE void PH7_VmAttrDropSlotHold(ph7_vm *pVm,sxi32 iState,sxu32 nIdx);
 PH7_PRIVATE void PH7_VmReleaseUnheldSlot(ph7_vm *pVm,sxu32 nIdx);
+PH7_PRIVATE void PH7_VmSlotVecHold(ph7_vm *pVm,sxu32 nIdx);
+PH7_PRIVATE void PH7_VmSlotVecToNode(ph7_vm *pVm,sxu32 nIdx,ph7_hashmap_node *pNode);
+PH7_PRIVATE void PH7_VmSlotVecRelease(ph7_vm *pVm,sxu32 nIdx);
 PH7_PRIVATE void PH7_VmRebindVarSlot(ph7_vm *pVm,VmFrame *pFrame,SyHashEntry *pEntry,
 	const char *zName,sxu32 nByte,sxu32 nIdx);
 PH7_PRIVATE void PH7_VmBindVarSlot(ph7_vm *pVm,VmFrame *pFrame,const char *zName,sxu32 nByte,

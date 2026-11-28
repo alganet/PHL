@@ -14129,6 +14129,50 @@ PH7_PRIVATE void PH7_VmReleaseUnheldSlot(ph7_vm *pVm,sxu32 nIdx)
 	VmDropFrameLocalSlot(&(*pVm),nIdx);
 }
 /*
+ * The slot of an element an array keeps in its VECTOR form (hashmap.c), where no node
+ * exists to be the holder a NODE word names. The map's hold is a permanent pin instead
+ * -- the same hold a declared property keeps on its own value slot: the table counts
+ * it (PH7_VmSlotHolderCount answers 1, what the node word would have answered) without
+ * naming it, and anything that binds to the slot later binds beside it.
+ */
+#define VM_REF_VEC_WORD (VM_REF_TAG_MARK|VM_REF_MARK_KEEP)
+PH7_PRIVATE void PH7_VmSlotVecHold(ph7_vm *pVm,sxu32 nIdx)
+{
+	VmRefObj *pRef;
+	if( VmRefTableGrow(&(*pVm),nIdx) != SXRET_OK ){
+		return;
+	}
+	if( pVm->apRefObj[nIdx] == 0 ){
+		/* A freshly reserved slot: its cell is always empty */
+		VmRefWordSet(&(*pVm),nIdx,SX_INT_TO_PTR(VM_REF_VEC_WORD));
+		return;
+	}
+	pRef = VmRefMaterialize(&(*pVm),nIdx);
+	if( pRef ){
+		pRef->iFlags |= VM_REF_IDX_KEEP;
+	}
+}
+/* ...the vector turns into nodes: pNode takes over the map's hold. */
+PH7_PRIVATE void PH7_VmSlotVecToNode(ph7_vm *pVm,sxu32 nIdx,ph7_hashmap_node *pNode)
+{
+	if( nIdx < pVm->nRefSize && SX_PTR_TO_INT(pVm->apRefObj[nIdx]) == VM_REF_VEC_WORD ){
+		VmRefWordSet(&(*pVm),nIdx,0); /* held by the map alone: the node is all it needs */
+	}else{
+		(void)PH7_VmSlotDropOwnerHold(&(*pVm),nIdx);
+	}
+	PH7_VmRefObjInstall(&(*pVm),nIdx,0,pNode,0);
+}
+/* ...the vector lets the element go: the value goes with it unless somebody else
+ * still holds the slot (PH7_HashmapUnlinkNode explains why that must be honoured). */
+PH7_PRIVATE void PH7_VmSlotVecRelease(ph7_vm *pVm,sxu32 nIdx)
+{
+	if( PH7_VmSlotDropOwnerHold(&(*pVm),nIdx) ){
+		return;
+	}
+	PH7_VmUnsetMemObj(&(*pVm),nIdx,TRUE);
+	VmDropFrameLocalSlot(&(*pVm),nIdx);
+}
+/*
  * Drop a frame's record of "this NAME refers to this slot" (sRef), used when the name
  * stops referring to it — a rebind, or an unset of the name. The rows are otherwise only
  * consumed at frame exit, so a name re-bound (or re-created) in a loop files one per step

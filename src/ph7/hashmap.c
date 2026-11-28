@@ -91,7 +91,8 @@ PH7_PRIVATE sxi64 HashmapCount(ph7_hashmap *pMap,int bRecursive,int *pCycleDetec
 				break;
 			}
 			/* Point to the element value */
-			pElem = (ph7_value *)PH7_MemObjAt(&pMap->pVm->aMemObj,pEntry->nValIdx);
+			pElem = (ph7_value *)PH7_MemObjAt(&pMap->pVm->aMemObj,
+				pMap->bVec ? pMap->aVec[n] : pEntry->nValIdx);
 			if( pElem ){
 				if( pElem->iFlags & MEMOBJ_HASHMAP ){
 					ph7_hashmap *pSub = (ph7_hashmap *)pElem->x.pOther;
@@ -109,7 +110,9 @@ PH7_PRIVATE sxi64 HashmapCount(ph7_hashmap *pMap,int bRecursive,int *pCycleDetec
 				}
 			}
 			/* Point to the next entry */
-			pEntry = pEntry->pNext;
+			if( !pMap->bVec ){
+				pEntry = pEntry->pNext;
+			}
 			++n;
 		}
 		/* Clear the counting flag */
@@ -352,6 +355,103 @@ static sxi32 HashmapGrowBucket(ph7_hashmap *pMap)
 	return SXRET_OK;
 }
 /*
+ * ---------------------------------------------------------------------------
+ * The vector form.
+ * ---------------------------------------------------------------------------
+ *
+ * A list -- keys exactly 0..n-1, in that order -- does not need a node per element:
+ * the order is the key, and the key is the position. A map in the vector form keeps
+ * only its elements' value slots, aVec[k] being key k's, which is 4 bytes an element
+ * where a node is a 128-byte pool chunk plus its share of a bucket table.
+ *
+ * INVARIANT, while bVec is set:
+ *   - the keys are exactly 0..nEntry-1 and aVec[k] is the slot of key k;
+ *   - no node exists: pHead, pTail, pCurNode and apBucket are all 0;
+ *   - nothing walks the map: pActiveSteps is 0;
+ *   - the internal pointer stands on key 0, where the first append put it;
+ *   - each slot carries the map's own hold as a permanent pin (PH7_VmSlotVecHold),
+ *     which is what the reference table counts in place of the node word.
+ * iNextIdx, bIntKeySeen and iMaxIntKey keep exactly the values the node form would
+ * have given them, so leaving the form touches none of them.
+ *
+ * NOTHING OUTSIDE THIS FILE CAN SEE THE FORM. A door that answers a value slot, a
+ * count or a copy answers it from the vector; a door that answers a NODE -- a lookup
+ * that finds one, either end of the list, the internal pointer, a foreach cursor --
+ * turns the map into nodes first (PH7_HashmapToNodes), and so does every key that is
+ * not the next position, every string key, every removal and every by-reference
+ * insert. Leaving is one-way: only an emptied map (PH7_HashmapRelease's reset) and a
+ * new one start out in the form.
+ */
+PH7_PRIVATE void PH7_HashmapToNodes(ph7_hashmap *pMap)
+{
+	ph7_vm *pVm = pMap->pVm;
+	sxu32 *aVec = pMap->aVec;
+	sxu32 n = pMap->nEntry;
+	sxu32 i;
+	if( !pMap->bVec ){
+		return;
+	}
+	pMap->bVec = 0;
+	pMap->aVec = 0;
+	pMap->nVecCap = 0;
+	pMap->nEntry = 0; /* HashmapNodeLink counts them back in */
+	for( i = 0 ; i < n ; ++i ){
+		sxu32 nHash = HASHMAP_INT_HASH(pMap,(sxi64)i);
+		ph7_hashmap_node *pNode = HashmapNewIntNode(&(*pMap),(sxi64)i,nHash,aVec[i]);
+		if( pNode == 0 || HashmapGrowBucket(&(*pMap)) != SXRET_OK ){
+			/* Out of memory: the elements that found no node are dropped, the only
+			 * state that keeps the map's count and its walk in agreement */
+			if( pNode ){
+				SyMemBackendPoolFree(&pVm->sAllocator,pNode);
+			}
+			for( ; i < n ; ++i ){
+				PH7_VmSlotVecRelease(pVm,aVec[i]);
+			}
+			break;
+		}
+		HashmapNodeLink(&(*pMap),pNode,nHash & (pMap->nSize - 1));
+		PH7_VmSlotVecToNode(pVm,aVec[i],pNode);
+	}
+	if( aVec ){
+		SyMemBackendFree(&pVm->sAllocator,aVec);
+	}
+}
+/*
+ * File slot nIdx -- reserved and filled by the caller -- as key nEntry of a map in
+ * the vector form. Anything but SXRET_OK leaves the slot to the caller.
+ */
+static sxi32 HashmapVecAppend(ph7_hashmap *pMap,sxu32 nIdx)
+{
+	if( pMap->nEntry >= pMap->nVecCap ){
+		sxu32 nCap = pMap->nVecCap ? pMap->nVecCap * 2 : 4;
+		sxu32 *aNew;
+		if( nCap <= pMap->nVecCap ){
+			return SXERR_MEM;
+		}
+		aNew = (sxu32 *)SyMemBackendRealloc(&pMap->pVm->sAllocator,pMap->aVec,nCap * sizeof(sxu32));
+		if( aNew == 0 ){
+			return SXERR_MEM;
+		}
+		pMap->aVec = aNew;
+		pMap->nVecCap = nCap;
+	}
+	PH7_VmSlotVecHold(pMap->pVm,nIdx);
+	pMap->aVec[pMap->nEntry] = nIdx;
+	if( (sxi64)pMap->nEntry > pMap->iMaxIntKey ){
+		pMap->iMaxIntKey = (sxi64)pMap->nEntry; /* as HashmapInsertIntKey keeps it */
+	}
+	pMap->nEntry++;
+	return SXRET_OK;
+}
+/* The value of key iKey in a map in the vector form, or 0 when the key is not there. */
+static ph7_value * HashmapVecValue(ph7_hashmap *pMap,sxi64 iKey)
+{
+	if( iKey < 0 || iKey >= (sxi64)pMap->nEntry ){
+		return 0;
+	}
+	return (ph7_value *)PH7_MemObjAt(&pMap->pVm->aMemObj,pMap->aVec[iKey]);
+}
+/*
  * Insert a 64-bit integer key and it's associated value (if any) in the given
  * hashmap.
  */
@@ -361,6 +461,31 @@ static sxi32 HashmapInsertIntKey(ph7_hashmap *pMap,sxi64 iKey,ph7_value *pValue,
 	sxu32 nIdx;
 	sxu32 nHash;
 	sxi32 rc;
+	if( pMap->bVec ){
+		if( isForeign || iKey != (sxi64)pMap->nEntry || (pMap->iFlags & HASHMAP_EPHEMERON) ){
+			/* not the next position, or a slot that is somebody else's */
+			PH7_HashmapToNodes(&(*pMap));
+		}else{
+			ph7_value *pObj;
+			ph7_value sSafeVal;
+			if( pValue ){
+				sSafeVal = *pValue;
+				pValue = &sSafeVal;
+			}
+			pObj = PH7_ReserveMemObj(pMap->pVm);
+			if( pObj == 0 ){
+				return SXERR_MEM;
+			}
+			if( pValue ){
+				PH7_MemObjStore(pValue,pObj);
+			}
+			rc = HashmapVecAppend(&(*pMap),pObj->nIdx);
+			if( rc != SXRET_OK ){
+				PH7_VmUnsetMemObj(pMap->pVm,pObj->nIdx,TRUE);
+			}
+			return rc;
+		}
+	}
 	if( !isForeign ){
 		ph7_value *pObj;
 		ph7_value sSafeVal;
@@ -423,6 +548,9 @@ static sxi32 HashmapInsertBlobKey(ph7_hashmap *pMap,const void *pKey,sxu32 nKeyL
 	sxu32 nHash;
 	sxu32 nIdx;
 	sxi32 rc;
+	if( pMap->bVec ){
+		PH7_HashmapToNodes(&(*pMap)); /* a string key is no position */
+	}
 	if( !isForeign ){
 		ph7_value *pObj;
 		ph7_value sSafeVal;
@@ -489,6 +617,15 @@ PH7_PRIVATE sxi32 HashmapLookupIntKey(
 		/* Don't bother hashing,there is no entry anyway */
 		return SXERR_NOTFOUND;
 	}
+	if( pMap->bVec ){
+		if( iKey < 0 || iKey >= (sxi64)pMap->nEntry ){
+			return SXERR_NOTFOUND;
+		}
+		if( ppNode == 0 ){
+			return SXRET_OK; /* it is there; nobody asked for its node */
+		}
+		PH7_HashmapToNodes(&(*pMap));
+	}
 	/* Hash the key first */
 	nHash = HASHMAP_INT_HASH(pMap,iKey);
 	/* Point to the appropriate bucket */
@@ -544,8 +681,8 @@ PH7_PRIVATE sxi32 HashmapLookupBlobKey(
 {
 	ph7_hashmap_node *pNode;
 	sxu32 nHash;
-	if( pMap->nEntry < 1 ){
-		/* Don't bother hashing,there is no entry anyway */
+	if( pMap->nEntry < 1 || pMap->bVec ){
+		/* Don't bother hashing: there is no entry anyway, or no string key (a vector) */
 		return SXERR_NOTFOUND;
 	}
 	/* Hash the key first */
@@ -708,8 +845,9 @@ static sxi32 HashmapLookup(
 		/* Force an integer cast */
 		PH7_MemObjToInteger(pKey);
 	}
-	/* Perform an int lookup */
-	rc = HashmapLookupIntKey(&(*pMap),pKey->x.iVal,&pNode);
+	/* Perform an int lookup. ppNode goes through as given: an existence question
+	 * (no node wanted) is one a vector answers without turning into nodes. */
+	rc = HashmapLookupIntKey(&(*pMap),pKey->x.iVal,ppNode ? &pNode : 0);
 result:
 	if( rc == SXRET_OK ){
 		/* Node found */
@@ -873,6 +1011,18 @@ IntKey:
 			/* Force an integer cast */
 			PH7_MemObjToInteger(pKey);
 			iKey = pKey->x.iVal;
+		}
+		if( pMap->bVec && iKey >= 0 && iKey < (sxi64)pMap->nEntry ){
+			/* Overwrite an element of a vector: its slot is all it has */
+			ph7_value *pElem = HashmapVecValue(&(*pMap),iKey);
+			if( pElem ){
+				if( pVal ){
+					PH7_MemObjStore(pVal,pElem);
+				}else{
+					PH7_MemObjToNull(pElem);
+				}
+			}
+			return SXRET_OK;
 		}
 		if( SXRET_OK == HashmapLookupIntKey(&(*pMap),iKey,&pNode) ){
 			/* Overwrite the old value */
@@ -1213,7 +1363,7 @@ PH7_PRIVATE int HashmapFindValue(
 	sxi32 rc;
 	sxu32 n;
 	/* Perform a linear search since we cannot sort the hashmap based on values */
-	pEntry = pMap->pHead;
+	pEntry = PH7_HashmapFirst(pMap);
 	n = pMap->nEntry;
 	PH7_MemObjInit(pMap->pVm,&sVal);
 	PH7_MemObjInit(pMap->pVm,&sNeedle);
@@ -1423,8 +1573,8 @@ static sxi32 HashmapCmpWalk(
 		 * this file's forward-iteration convention) in lockstep and compare each
 		 * position's key then value. (Loose '==' below stays order-insensitive,
 		 * matching each left key by lookup into the right map.) */
-		ph7_hashmap_node *pLs = pLeft->pHead;
-		ph7_hashmap_node *pRs = pRight->pHead;
+		ph7_hashmap_node *pLs = PH7_HashmapFirst(pLeft);
+		ph7_hashmap_node *pRs = PH7_HashmapFirst(pRight);
 		for( n = pLeft->nEntry ; n > 0 ; n-- ){
 			/* Keys must match in type and value at this position */
 			if( pLs->iType != pRs->iType ){
@@ -1453,7 +1603,7 @@ static sxi32 HashmapCmpWalk(
 		return 0; /* Same pairs, same order */
 	}
 	/* Point to the first inserted entry of the left hashmap */
-	pLe = pLeft->pHead;
+	pLe = PH7_HashmapFirst(pLeft);
 	pRe = 0; /* cc warning */
 	/* Perform the comparison */
 	n = pLeft->nEntry;
@@ -1659,7 +1809,7 @@ PH7_PRIVATE sxi32 HashmapMerge(ph7_hashmap *pSrc,ph7_hashmap *pDest)
 		return SXRET_OK;
 	}
 	/* Point to the first inserted entry in the source */
-	pEntry = pSrc->pHead;
+	pEntry = PH7_HashmapFirst(pSrc);
 	/* Perform the merge */
 	for( n = 0 ; n < pSrc->nEntry ; ++n ){
 		/* Extract the node value */
@@ -1709,7 +1859,7 @@ PH7_PRIVATE sxi32 HashmapOverwrite(ph7_hashmap *pSrc,ph7_hashmap *pDest)
 		return SXRET_OK;
 	}
 	/* Point to the first inserted entry in the source */
-	pEntry = pSrc->pHead;
+	pEntry = PH7_HashmapFirst(pSrc);
 	/* Perform the merge */
 	for( n = 0 ; n < pSrc->nEntry ; ++n ){
 		/* Extract the node value */
@@ -1742,6 +1892,32 @@ PH7_PRIVATE sxi32 PH7_HashmapDup(ph7_hashmap *pSrc,ph7_hashmap *pDest)
 		 * Unlike the zend engine.
 		 */
 		return SXRET_OK;
+	}
+	if( pSrc->bVec ){
+		/* A vector copies slot by slot -- unless one of its elements is a reference
+		 * or the map itself, which HashmapDuplicateNode carries through the copy
+		 * by reference and which only the node form can say. */
+		for( n = 0 ; n < pSrc->nEntry ; ++n ){
+			pVal = HashmapVecValue(&(*pSrc),(sxi64)n);
+			if( pVal && (PH7_VmSlotHolderCount(pSrc->pVm,pSrc->aVec[n]) >= 2
+			 || ((pVal->iFlags & MEMOBJ_HASHMAP) && (ph7_hashmap *)pVal->x.pOther == pSrc)) ){
+				break;
+			}
+		}
+		if( n >= pSrc->nEntry ){
+			for( n = 0 ; n < pSrc->nEntry ; ++n ){
+				pVal = HashmapVecValue(&(*pSrc),(sxi64)n);
+				if( pVal ){
+					ph7_value sSafeVal = *pVal;
+					rc = HashmapKeepIntKey(&(*pDest),(sxi64)n,&sSafeVal,0,FALSE);
+					if( rc != SXRET_OK ){
+						return rc;
+					}
+				}
+			}
+			return SXRET_OK;
+		}
+		PH7_HashmapToNodes(&(*pSrc));
 	}
 	/* Point to the first inserted entry in the source */
 	pEntry = pSrc->pHead;
@@ -1793,7 +1969,7 @@ PH7_PRIVATE sxi32 PH7_HashmapDupMaterialized(ph7_hashmap *pSrc,ph7_hashmap *pDes
 	if( pSrc == pDest ){
 		return SXRET_OK;
 	}
-	pEntry = pSrc->pHead;
+	pEntry = PH7_HashmapFirst(pSrc);
 	for( n = 0 ; n < pSrc->nEntry ; ++n ){
 		/* Extract the node value (resolves foreign references) */
 		pVal = HashmapExtractNodeValue(pEntry);
@@ -1860,8 +2036,19 @@ static sxi32 HashmapByRefStepRefs(ph7_hashmap *pMap)
  */
 static void HashmapCowCopyCursor(ph7_hashmap *pSrc,ph7_hashmap *pDst)
 {
-	ph7_hashmap_node *pS = pSrc->pHead,*pD = pDst->pHead;
+	ph7_hashmap_node *pS,*pD;
 	sxu32 n;
+	if( pSrc->bVec ){
+		return; /* its pointer is on key 0, and so is the copy's */
+	}
+	if( pDst->bVec ){
+		if( pSrc->pCurNode == 0 || pSrc->pCurNode == pSrc->pHead ){
+			return; /* the copy's pointer already stands where the loop below puts it */
+		}
+		PH7_HashmapToNodes(&(*pDst));
+	}
+	pS = pSrc->pHead;
+	pD = pDst->pHead;
 	for( n = 0 ; pS && pD && n < pSrc->nEntry ; n++ ){
 		if( pS == pSrc->pCurNode ){
 			pDst->pCurNode = pD;
@@ -1892,7 +2079,7 @@ static void HashmapCowMoveSteps(ph7_hashmap *pOld,ph7_hashmap *pNew,sxu32 nIdx)
 		ph7_foreach_step *pStep = *ppLink;
 		if( (pStep->iFlags & PH7_4EACH_STEP_VARSRC) && pStep->nSrcSlot == nIdx
 		 && ((pStep->iFlags & PH7_4EACH_STEP_NOHOLD) || pOld->iRef > 1) ){
-			ph7_hashmap_node *pS = pOld->pHead,*pD = pNew->pHead,*pCur = 0;
+			ph7_hashmap_node *pS = PH7_HashmapFirst(pOld),*pD = PH7_HashmapFirst(pNew),*pCur = 0;
 			while( pS && pD && pStep->pCursor ){
 				if( pS == pStep->pCursor ){
 					pCur = pD;
@@ -2086,7 +2273,7 @@ PH7_PRIVATE sxi32 PH7_HashmapUnion(ph7_hashmap *pLeft,ph7_hashmap *pRight)
 		return SXRET_OK;
 	}
 	/* Perform the union */
-	pEntry = pRight->pHead;
+	pEntry = PH7_HashmapFirst(pRight);
 	for(n = 0 ; n < pRight->nEntry ; ++n ){
 		/* Make sure the given key does not exists in the left array */
 		if( pEntry->iType == HASHMAP_BLOB_NODE ){
@@ -2144,6 +2331,7 @@ PH7_PRIVATE ph7_hashmap * PH7_NewHashmap(
 	/* Fill in the structure */
 	pMap->pVm = &(*pVm);
 	pMap->iRef = 1;
+	pMap->bVec = 1; /* every array starts out a list: see "The vector form" */
 	/* Default hash functions */
 	pMap->xIntHash  = xIntHash ? xIntHash : IntHash;
 	pMap->xBlobHash = xBlobHash ? xBlobHash : BinHash;
@@ -2191,6 +2379,7 @@ PH7_PRIVATE sxi32 PH7_HashmapCreateSuper(ph7_vm *pVm)
 	if( pMap == 0 ){
 		return SXERR_MEM;
 	}
+	PH7_HashmapToNodes(pMap); /* $GLOBALS is a symbol table, never a list */
 	pVm->pGlobal = pMap;
 	pVm->bGlobalsArranged = 0;
 	/* Reserve a ph7_value for the $GLOBALS array*/
@@ -2291,9 +2480,34 @@ PH7_PRIVATE sxi32 PH7_HashmapRelease(ph7_hashmap *pMap,int FreeDS)
 	pVm->pFencedExc = 0;
 	pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
 	n = 0;
+	if( pMap->bVec ){
+		/* The vector form: the slots are taken off the map before the first value
+		 * goes, so a destructor that reaches it sees it empty rather than half
+		 * released (and cannot move the array the walk is reading) */
+		sxu32 *aVec = pMap->aVec;
+		sxu32 nVec = pMap->nEntry;
+		pMap->aVec = 0;
+		pMap->nVecCap = 0;
+		pMap->nEntry = 0;
+		for( n = 0 ; n < nVec ; ++n ){
+			PH7_VmSlotVecRelease(pVm,aVec[n]);
+			if( pVm->pFencedExc ){
+				ph7_class_instance *pNew = pVm->pFencedExc;
+				pVm->pFencedExc = 0;
+				if( pThrown ){
+					PH7_VmExceptionChainPrevious(pNew,pThrown);
+					PH7_ClassInstanceUnref(pThrown);
+				}
+				pThrown = pNew; /* (the fence's reference) */
+			}
+		}
+		if( aVec ){
+			SyMemBackendFree(&pVm->sAllocator,aVec);
+		}
+	}
 	pEntry = pMap->pHead;
 	for(;;){
-		if( n >= pMap->nEntry ){
+		if( n >= pMap->nEntry || pEntry == 0 ){
 			break;
 		}
 		pNext = pEntry->pPrev; /* Reverse link */
@@ -2398,6 +2612,15 @@ PH7_PRIVATE sxi32 PH7_HashmapLookupSlot(ph7_hashmap *pMap,ph7_value *pKey,sxu32 
 	sxi32 rc;
 	if( pMap->nEntry < 1 ){
 		return SXERR_NOTFOUND;
+	}
+	if( pMap->bVec ){
+		/* HashmapLookup's key rule, answered from the vector: no string key is
+		 * there, and an integer one is when it is a position */
+		if( HashmapLookup(&(*pMap),&(*pKey),0) != SXRET_OK ){
+			return SXERR_NOTFOUND;
+		}
+		*pnSlot = pMap->aVec[pKey->x.iVal]; /* found means an int key: pKey holds it */
+		return SXRET_OK;
 	}
 	rc = HashmapLookup(&(*pMap),&(*pKey),&pNode);
 	if( rc != SXRET_OK || pNode == 0 ){
@@ -2561,7 +2784,7 @@ PH7_PRIVATE sxi32 PH7_HashmapInsertByRef(
  */
 PH7_PRIVATE void PH7_HashmapRegisterForeachStep(ph7_hashmap *pMap,ph7_foreach_step *pStep)
 {
-	pStep->pCursor = pMap->pHead;
+	pStep->pCursor = PH7_HashmapFirst(pMap);
 	pStep->pNextActive = pMap->pActiveSteps;
 	pMap->pActiveSteps = pStep;
 }
@@ -2591,7 +2814,7 @@ PH7_PRIVATE void PH7_HashmapUnregisterForeachStep(ph7_hashmap *pMap,ph7_foreach_
  */
 PH7_PRIVATE ph7_hashmap_node * PH7_HashmapGetNextEntry(ph7_hashmap *pMap)
 {
-	ph7_hashmap_node *pCur = pMap->pCurNode;
+	ph7_hashmap_node *pCur = PH7_HashmapCur(pMap);
 	if( pCur == 0 ){
 		/* End of the list,return null */
 		return 0;
@@ -2656,7 +2879,7 @@ PH7_PRIVATE void PH7_HashmapExtractNodeKey(ph7_hashmap_node *pNode,ph7_value *pK
  */
 PH7_PRIVATE int PH7_HashmapValuesToSet(ph7_hashmap *pMap,SySet *pOut)
 {
-	ph7_hashmap_node *pEntry = pMap->pHead;
+	ph7_hashmap_node *pEntry = PH7_HashmapFirst(pMap);
 	ph7_value *pValue;
 	sxu32 n;
 	/* Initialize the container */
@@ -2798,7 +3021,7 @@ PH7_PRIVATE void PH7_RegisterHashmapFunctions(ph7_vm *pVm)
  */
 PH7_PRIVATE sxi32 PH7_HashmapDumpEntries(SyBlob *pOut,ph7_hashmap *pMap,int ShowType,int nTab,int nDepth,int bProp)
 {
-	ph7_hashmap_node *pEntry = pMap->pHead;
+	ph7_hashmap_node *pEntry = PH7_HashmapFirst(pMap);
 	ph7_value *pObj;
 	sxu32 n = 0;
 	int isRef;
@@ -2963,7 +3186,7 @@ PH7_PRIVATE sxi32 PH7_HashmapWalk(
 	PH7_MemObjInit(pMap->pVm,&sKey);
 	PH7_MemObjInit(pMap->pVm,&sValue);
 	n = pMap->nEntry;
-	pEntry = pMap->pHead;
+	pEntry = PH7_HashmapFirst(pMap);
 	/* Start the iteration process */
 	for(;;){
 		if( n < 1 ){
