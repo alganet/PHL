@@ -902,7 +902,14 @@ static int VmPtrCmp(const void *a,const void *b)
 	const char *pa = *(char * const *)a,*pb = *(char * const *)b;
 	return pa < pb ? -1 : pa > pb ? 1 : 0;
 }
+static void VmReleaseChunkArgMapsOnly(ph7_vm *pVm,SySet *pByteCode);
+static void VmReleaseChunkRecords(ph7_vm *pVm,SySet *pByteCode,int nDepth);
 PH7_PRIVATE void PH7_VmReleaseChunkArgMaps(ph7_vm *pVm,SySet *pByteCode)
+{
+	VmReleaseChunkArgMapsOnly(pVm,pByteCode);
+	VmReleaseChunkRecords(pVm,pByteCode,0);
+}
+static void VmReleaseChunkArgMapsOnly(ph7_vm *pVm,SySet *pByteCode)
 {
 	VmInstr *aInstr = (VmInstr *)SySetBasePtr(pByteCode);
 	sxu32 n = SySetUsed(pByteCode),i,nMap = 0;
@@ -937,6 +944,111 @@ PH7_PRIVATE void PH7_VmReleaseChunkArgMaps(ph7_vm *pVm,SySet *pByteCode)
 		SyMemBackendFree(&pVm->sAllocator,pMap);
 	}
 	SyMemBackendFree(&pVm->sAllocator,aMap);
+}
+/*
+ * The other records a released chunk's statements own: each foreach statement's
+ * ph7_foreach_info (the P3 of its OP_FOREACH_INIT/STEP/FREE) and each try's compiled
+ * ph7_exception (the P3 of its OP_LOAD_EXCEPTION and of the try's other opcodes),
+ * whose detached catch bodies are chunks of their own -- released the same way,
+ * call sites, argument maps and records. A program including a file with a loop
+ * or a try in a loop grew by each of them per include (~230 B a loop, ~1.2 KB a
+ * try); php frees a unit's op_array when the include returns.
+ *
+ * Only what nothing can reach any more goes: a foreach record no live walk still
+ * lists (a unit that threw can leave a walk on the frame it shares with its
+ * includer, to be ended later), and a try record no activation on aException is
+ * a clone of (activations share its catch blocks). While any try record stays,
+ * every foreach record stays too: its aWalks compares their addresses. The names
+ * both records point at are left alone -- some are the instructions' or the
+ * tokens' bytes.
+ */
+static int VmPtrUnique(void **aPtr,sxu32 n)
+{
+	sxu32 i,nOut = 0;
+	if( n > 1 ){
+		qsort(aPtr,n,sizeof(void *),VmPtrCmp);
+	}
+	for( i = 0 ; i < n ; ++i ){
+		if( nOut == 0 || aPtr[nOut - 1] != aPtr[i] ){
+			aPtr[nOut++] = aPtr[i];
+		}
+	}
+	return (int)nOut;
+}
+static int VmTryRecordLive(ph7_vm *pVm,ph7_exception *pCompiled)
+{
+	ph7_exception **apExc = (ph7_exception **)SySetBasePtr(&pVm->aException);
+	sxu32 n = SySetUsed(&pVm->aException),i;
+	for( i = 0 ; i < n ; ++i ){
+		if( apExc[i] && VmExcMatches(apExc[i],pCompiled) ){
+			return 1;
+		}
+	}
+	return 0;
+}
+static void VmReleaseChunkRecords(ph7_vm *pVm,SySet *pByteCode,int nDepth)
+{
+	VmInstr *aInstr = (VmInstr *)SySetBasePtr(pByteCode);
+	sxu32 n = SySetUsed(pByteCode),i;
+	void **aInfo,**aTry;
+	int nInfo = 0,nTry = 0,k,bKeepInfo = 0;
+	if( aInstr == 0 || n == 0 || nDepth > 64 ){
+		return;
+	}
+	aInfo = (void **)SyMemBackendAlloc(&pVm->sAllocator,2 * n * sizeof(void *));
+	if( aInfo == 0 ){
+		return;   /* (left behind, as before) */
+	}
+	aTry = &aInfo[n];
+	for( i = 0 ; i < n ; ++i ){
+		if( aInstr[i].p3 == 0 ){
+			continue;
+		}
+		if( aInstr[i].iOp == PH7_OP_FOREACH_INIT ){
+			aInfo[nInfo++] = aInstr[i].p3;
+		}else if( aInstr[i].iOp == PH7_OP_LOAD_EXCEPTION ){
+			aTry[nTry++] = aInstr[i].p3;
+		}
+	}
+	nInfo = VmPtrUnique(aInfo,(sxu32)nInfo);
+	nTry = VmPtrUnique(aTry,(sxu32)nTry);
+	for( k = 0 ; k < nTry ; ++k ){
+		ph7_exception *pExc = (ph7_exception *)aTry[k];
+		ph7_exception_block *aBlock;
+		sxu32 nBlock,b;
+		if( pExc->pCompiled != 0 || VmTryRecordLive(pVm,pExc) ){
+			bKeepInfo = 1;
+			continue;
+		}
+		aBlock = (ph7_exception_block *)SySetBasePtr(&pExc->sEntry);
+		nBlock = SySetUsed(&pExc->sEntry);
+		for( b = 0 ; b < nBlock ; ++b ){
+			if( aBlock[b].pByteCode ){
+				PH7_VmCallSiteReleaseChunk(pVm,aBlock[b].pByteCode);
+				VmReleaseChunkArgMapsOnly(pVm,aBlock[b].pByteCode);
+				VmReleaseChunkRecords(pVm,aBlock[b].pByteCode,nDepth + 1);
+				SySetRelease(aBlock[b].pByteCode);
+				SyMemBackendFree(&pVm->sAllocator,aBlock[b].pByteCode);
+			}
+			SySetRelease(&aBlock[b].aClasses);
+		}
+		PH7_VmCallSiteReleaseChunk(pVm,&pExc->sFinally);
+		VmReleaseChunkArgMapsOnly(pVm,&pExc->sFinally);
+		VmReleaseChunkRecords(pVm,&pExc->sFinally,nDepth + 1);
+		SySetRelease(&pExc->sFinally);
+		SySetRelease(&pExc->sEntry);
+		SySetRelease(&pExc->aWalks);
+		SyMemBackendFree(&pVm->sAllocator,pExc);
+	}
+	for( k = 0 ; !bKeepInfo && k < nInfo ; ++k ){
+		ph7_foreach_info *pInfo = (ph7_foreach_info *)aInfo[k];
+		if( SySetUsed(&pInfo->aStep) > 0 ){
+			continue;
+		}
+		SySetRelease(&pInfo->aStep);
+		SyMemBackendFree(&pVm->sAllocator,pInfo);
+	}
+	SyMemBackendFree(&pVm->sAllocator,aInfo);
 }
 /*
  * Namespace-aware function lookup.
