@@ -509,6 +509,17 @@ static sxi32 VmMemoryLimitFatal(ph7_vm *pVm)
  * should be used respectively to clean up the mess that was left behind
  * or to reset the VM to it's initial state.
  */
+/*
+ * The body frame a `return` parked by a catch/finally of THIS exec's code waits on:
+ * the entry frame, or -- for an eval() or an include written inside an open try,
+ * entered on that try's transparent frame -- the body under it. A callback stub (a
+ * method or constructor called from C) runs someone else's call on whatever frame
+ * was current, and never takes a return parked there.
+ */
+static VmFrame * VmParkedReturnBody(VmExecState *pState)
+{
+	return pState->is_callback ? pState->pEntryFrame : VmSkipExceptionFrames(pState->pEntryFrame);
+}
 static sxi32 VmByteCodeExecBody(ph7_vm *pVm,VmInstr *aInstr,ph7_value *pStack,int nTos,
 	ph7_value *pResult,sxu32 *pLastRef,int is_callback,sxi32 nPc,
 	ph7_vm_func *pEnforceRetFunc,int bReturnPropagates,VmParkedSegment *pAdoptSegment,
@@ -3155,7 +3166,7 @@ case PH7_OP_DONE:
 		goto Abort;
 	}
 	if( rc == SXRET_OK && nRetSlot != SXU32_HIGH && sState.pResult
-	 && !sState.pEntryFrame->bHasRet ){
+	 && !VmParkedReturnBody(&sState)->bHasRet ){
 		ph7_value *pSlotNow = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nRetSlot);
 		if( pSlotNow ){
 			PH7_MemObjStore(pSlotNow,sState.pResult);
@@ -3181,14 +3192,15 @@ case PH7_OP_DONE:
 		}
 		goto Exception;
 	}
-	if( sState.pEntryFrame->bHasRet && !sState.bReturnPropagates ){
-		/* A catch/finally issued a 'return' targeting THIS body. If the body is
-		 * actually unwinding because an exception escaped it (terminal OP_DONE on
-		 * the throw-unwind path, VM_FRAME_THROW set — same guard as the return-type
-		 * enforcement above), that exception supersedes the return: discard it.
-		 * Otherwise materialize it as this function's result. */
+	if( VmParkedReturnBody(&sState)->bHasRet && !sState.bReturnPropagates ){
+		/* A catch/finally issued a 'return' targeting THIS body (parked on the body
+		 * frame, under the open try an eval()/include may have been entered in).
+		 * If the body is actually unwinding because an exception escaped it
+		 * (terminal OP_DONE on the throw-unwind path, VM_FRAME_THROW set — same
+		 * guard as the return-type enforcement above), that exception supersedes
+		 * the return: discard it. Otherwise materialize it as this function's result. */
 		if( VmSkipExceptionFrames(pVm->pFrame)->iFlags & VM_FRAME_THROW ){
-			VmClearFramePending(sState.pEntryFrame);
+			VmClearFramePending(VmParkedReturnBody(&sState));
 		}else{
 			VmMaterializeCatchReturn(&(*pVm),sState.pResult,sState.pEntryFrame);
 		}

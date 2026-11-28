@@ -2988,7 +2988,7 @@ PH7_PRIVATE void VmClearFramePending(VmFrame *pFrame)
 }
 /*
  * Materialize a `return` issued inside a catch/finally mini-program: copy the
- * value deferred on the enclosing body frame (pEntryFrame->sRet) into the
+ * value deferred on the enclosing body frame (the body under pEntryFrame) into the
  * function's result, clear the per-frame slot, and tear down any try frames left
  * open above pEntryFrame whose OP_POP_EXCEPTION the return bypassed (bounded by
  * pEntryFrame so a tangled exception-in-finally chain can't over-leave). Only the
@@ -2997,10 +2997,15 @@ PH7_PRIVATE void VmClearFramePending(VmFrame *pFrame)
  */
 PH7_PRIVATE void VmMaterializeCatchReturn(ph7_vm *pVm, ph7_value *pResult, VmFrame *pEntryFrame)
 {
+	/* The value is parked on the BODY frame. An exec entered under an open try --
+	 * an eval() or an include written inside one -- has that try's transparent
+	 * frame as its entry, and the try is still the caller's: read and clear the
+	 * body's slot, leave frames only down to the entry. */
+	VmFrame *pBody = VmSkipExceptionFrames(pEntryFrame);
 	if( pResult ){
-		PH7_MemObjStore(&pEntryFrame->sRet,pResult);
+		PH7_MemObjStore(&pBody->sRet,pResult);
 	}
-	VmClearFramePending(pEntryFrame);
+	VmClearFramePending(pBody);
 	while( pVm->pFrame && pVm->pFrame != pEntryFrame ){
 		VmLeaveFrame(&(*pVm));
 	}
