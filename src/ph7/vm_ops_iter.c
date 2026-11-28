@@ -131,6 +131,8 @@ PH7_PRIVATE VmOpRc VmExecOpForeachStep(ph7_vm *pVm,VmExecState *pState,VmInstr *
 StepHashmap:
 	if( pStep->iFlags & PH7_4EACH_STEP_HASHMAP ){
 		ph7_hashmap_node *pNode;
+		sxu32 nSlot = 0;
+		sxi64 iKey = 0;
 		if( pStep->iFlags & PH7_4EACH_STEP_VARSRC ){
 			ph7_value *pSrc = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pStep->nSrcSlot);
 			if( pSrc && ((pSrc->iFlags & MEMOBJ_HASHMAP) == 0
@@ -200,10 +202,9 @@ StepHashmap:
 				VM_EXIT_BREAK;
 			}
 		}
-		/* Extract the current node via this loop's PRIVATE cursor (php:
+		/* Extract the current element via this loop's PRIVATE cursor (php:
 		 * nested foreach over the same array are independent iterations) */
-		pNode = pStep->pCursor;
-		if( pNode == 0 ){
+		if( !PH7_HashmapStepNext(pStep,&nSlot,&pNode,&iKey) ){
 			/* No more entry to process */
 			pc = pInstr->iP2 - 1; /* Jump to this destination */
 			/* php does NOT break the binding: the value variable stays a reference to the
@@ -213,8 +214,8 @@ StepHashmap:
 			/* Cleanup the mess left behind */
 			VmForeachHashmapStepRelease(&(*pVm),pInfo,pStep,TRUE);
 		}else{
-			/* Advance the private cursor */
-			pStep->pCursor = pNode->pPrev; /* Reverse link */
+			/* (the step has moved past the element already, as php's iterator has
+			 * when the body runs) */
 			/* Bind the VALUE before the KEY: on the first iteration this is where
 			 * both locals are created in the frame table, and php's symbol table
 			 * lists the value ahead of the key (get_defined_vars() order). Only the
@@ -224,18 +225,18 @@ StepHashmap:
 				 * counts the loop variable as a holder for as long as it is bound, exactly as
 				 * php's reference does. */
 				PH7_VmBindVarSlot(&(*pVm),pFrameLocal,SyStringData(&pInfo->sValue),
-					SyStringLength(&pInfo->sValue),pNode->nValIdx);
+					SyStringLength(&pInfo->sValue),nSlot);
 			}else{
 				/* Make a copy of the entry value */
 				pValue = VmExtractMemObj(&(*pVm),&pInfo->sValue,FALSE,TRUE);
 				if( pValue ){
-					PH7_HashmapExtractNodeValue(pNode,pValue,TRUE);
+					PH7_HashmapExtractSlotValue(pStep->xIter.pMap,nSlot,pValue,TRUE);
 				}
 			}
 			if( (pStep->iFlags & PH7_4EACH_STEP_KEY) && SyStringLength(&pInfo->sKey) > 0 ){
 				ph7_value *pKey = VmExtractMemObj(&(*pVm),&pInfo->sKey,FALSE,TRUE);
 				if( pKey ){
-					PH7_HashmapExtractNodeKey(pNode,pKey);
+					PH7_HashmapStepKey(pNode,iKey,pKey);
 				}
 			}
 		}
@@ -870,6 +871,9 @@ PH7_PRIVATE VmOpRc VmExecOpForeachInit(ph7_vm *pVm,VmExecState *pState,VmInstr *
 					}
 				}
 				pStep->iFlags |= PH7_4EACH_STEP_HASHMAP;
+				if( (pStep->iFlags & (PH7_4EACH_STEP_REF|PH7_4EACH_STEP_VARSRC)) == 0 ){
+					pStep->iFlags |= PH7_4EACH_STEP_BYPOS; /* reads only through PH7_HashmapStepNext */
+				}
 				pStep->xIter.pMap = pIterMap;
 				if( pIterMap == pMap ){
 					pMap->iRef++;

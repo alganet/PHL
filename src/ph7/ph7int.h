@@ -1005,6 +1005,9 @@ struct ph7_foreach_step
 	sxu32 nSrcSlot;                 /* PH7_4EACH_STEP_VARSRC: the walked variable's slot. Not
 	                                 * held: it is trusted only while the variable's name
 	                                 * (ph7_foreach_info::sSrc) still resolves to it */
+	sxu32 nVecPos;                  /* PH7_4EACH_STEP_BYPOS over a map in the vector form: the
+	                                 * position of the next element, in place of pCursor (read
+	                                 * only through PH7_HashmapStepNext) */
 };
 /* Foreach step control flags */
 #define PH7_4EACH_STEP_HASHMAP 0x001 /* Hashmap iteration */
@@ -1023,6 +1026,9 @@ struct ph7_foreach_step
 #define PH7_4EACH_STEP_SPLCUR   0x400 /* Not a foreach: an ArrayIterator's OWN position over its store
                                        * (pOwner the object whose store it is), registered so the map
                                        * moves it on a deletion and re-arms it on an append */
+#define PH7_4EACH_STEP_BYPOS    0x800 /* A plain by-value foreach, which reads its elements only
+                                       * through PH7_HashmapStepNext: it may walk a list by
+                                       * position without turning it into nodes */
 #define PH7_4EACH_STEP_VALSRC   0x200 /* The subject is a VALUE even if it was read out of a slot (a
                                        * `?->` chain, which php reads as an expression): a by-reference
                                        * walk aliases a copy, never the slot it came from */
@@ -10266,6 +10272,8 @@ PH7_PRIVATE sxi32 PH7_HashmapDupMaterialized(ph7_hashmap *pSrc,ph7_hashmap *pDes
 PH7_PRIVATE ph7_hashmap * PH7_HashmapCowSeparate(ph7_vm *pVm,ph7_value *pValue);
 PH7_PRIVATE sxi32 PH7_HashmapCmp(ph7_hashmap *pLeft,ph7_hashmap *pRight,int bStrict,int iNest);
 PH7_PRIVATE void PH7_HashmapRegisterForeachStep(ph7_hashmap *pMap,ph7_foreach_step *pStep);
+PH7_PRIVATE int PH7_HashmapStepNext(ph7_foreach_step *pStep,sxu32 *pnSlot,ph7_hashmap_node **ppNode,sxi64 *piKey);
+PH7_PRIVATE void PH7_HashmapStepKey(ph7_hashmap_node *pNode,sxi64 iKey,ph7_value *pKey);
 PH7_PRIVATE void PH7_HashmapUnregisterForeachStep(ph7_hashmap *pMap,ph7_foreach_step *pStep);
 PH7_PRIVATE ph7_hashmap_node * PH7_HashmapGetNextEntry(ph7_hashmap *pMap);
 PH7_PRIVATE void PH7_HashmapExtractNodeValue(ph7_hashmap_node *pNode,ph7_value *pValue,int bStore);

@@ -367,7 +367,9 @@ static sxi32 HashmapGrowBucket(ph7_hashmap *pMap)
  * INVARIANT, while bVec is set:
  *   - the keys are exactly 0..nEntry-1 and aVec[k] is the slot of key k;
  *   - no node exists: pHead, pTail, pCurNode and apBucket are all 0;
- *   - nothing walks the map: pActiveSteps is 0;
+ *   - every step on pActiveSteps is a plain by-value foreach walking by position
+ *     (PH7_4EACH_STEP_BYPOS, its nVecPos in place of a node cursor, read through
+ *     PH7_HashmapStepNext); turning into nodes moves each onto the node there;
  *   - the internal pointer stands on key 0, where the first append put it;
  *   - each slot carries the map's own hold as a permanent pin (PH7_VmSlotVecHold),
  *     which is what the reference table counts in place of the node word.
@@ -375,8 +377,9 @@ static sxi32 HashmapGrowBucket(ph7_hashmap *pMap)
  * have given them, so leaving the form touches none of them.
  *
  * NOTHING OUTSIDE THIS FILE CAN SEE THE FORM. A door that answers a value slot, a
- * count or a copy answers it from the vector; a door that answers a NODE -- a lookup
- * that finds one, either end of the list, the internal pointer, a foreach cursor --
+ * count, a copy or the next element of a plain foreach answers it from the vector; a
+ * door that answers a NODE -- a lookup that finds one, either end of the list, the
+ * internal pointer, any other walker's cursor --
  * turns the map into nodes first (PH7_HashmapToNodes), and so does every key that is
  * not the next position, every string key, every removal and every by-reference
  * insert. Leaving is one-way: only an emptied map (PH7_HashmapRelease's reset) and a
@@ -388,6 +391,9 @@ PH7_PRIVATE void PH7_HashmapToNodes(ph7_hashmap *pMap)
 	sxu32 *aVec = pMap->aVec;
 	sxu32 n = pMap->nEntry;
 	sxu32 i;
+	ph7_foreach_step *pSteps = pMap->pActiveSteps;
+	ph7_foreach_step *pStep;
+	ph7_hashmap_node *pWalk;
 	if( !pMap->bVec ){
 		return;
 	}
@@ -395,6 +401,7 @@ PH7_PRIVATE void PH7_HashmapToNodes(ph7_hashmap *pMap)
 	pMap->aVec = 0;
 	pMap->nVecCap = 0;
 	pMap->nEntry = 0; /* HashmapNodeLink counts them back in */
+	pMap->pActiveSteps = 0; /* its re-arm is for a live append, not for this rebuild */
 	for( i = 0 ; i < n ; ++i ){
 		sxu32 nHash = HASHMAP_INT_HASH(pMap,(sxi64)i);
 		ph7_hashmap_node *pNode = HashmapNewIntNode(&(*pMap),(sxi64)i,nHash,aVec[i]);
@@ -414,6 +421,18 @@ PH7_PRIVATE void PH7_HashmapToNodes(ph7_hashmap *pMap)
 	}
 	if( aVec ){
 		SyMemBackendFree(&pVm->sAllocator,aVec);
+	}
+	/* A foreach walking the vector by position (PH7_4EACH_STEP_BYPOS -- the only kind a
+	 * vector carries) goes on from the node at that position */
+	pMap->pActiveSteps = pSteps;
+	for( pStep = pSteps ; pStep ; pStep = pStep->pNextActive ){
+		pStep->pCursor = 0;
+		for( i = 0, pWalk = pMap->pHead ; pWalk ; ++i, pWalk = pWalk->pPrev ){
+			if( i == pStep->nVecPos ){
+				pStep->pCursor = pWalk;
+				break;
+			}
+		}
 	}
 }
 /*
@@ -2458,6 +2477,9 @@ PH7_PRIVATE sxi32 PH7_HashmapRelease(ph7_hashmap *pMap,int FreeDS)
 		PH7_VmThrowError(pMap->pVm,0,PH7_CTX_NOTICE,"$GLOBALS is a read-only array,deletion is forbidden");
 		return SXRET_OK;
 	}
+	if( pMap->pActiveSteps && pMap->bVec ){
+		PH7_HashmapToNodes(&(*pMap)); /* the parking below is written for node cursors */
+	}
 	if( pMap->pActiveSteps ){
 		/* Every node is about to be freed WITHOUT going through
 		 * PH7_HashmapUnlinkNode, so its cursor fixup never runs. Park any
@@ -2784,9 +2806,54 @@ PH7_PRIVATE sxi32 PH7_HashmapInsertByRef(
  */
 PH7_PRIVATE void PH7_HashmapRegisterForeachStep(ph7_hashmap *pMap,ph7_foreach_step *pStep)
 {
-	pStep->pCursor = PH7_HashmapFirst(pMap);
+	if( pMap->bVec && (pStep->iFlags & PH7_4EACH_STEP_BYPOS) ){
+		/* walks a list by position: the map stays a vector */
+		pStep->pCursor = 0;
+		pStep->nVecPos = 0;
+	}else{
+		pStep->pCursor = PH7_HashmapFirst(pMap);
+	}
 	pStep->pNextActive = pMap->pActiveSteps;
 	pMap->pActiveSteps = pStep;
+}
+/*
+ * The element a foreach step stands on, and the step moved past it: its value slot,
+ * its node -- 0 while the map is a vector, where *piKey is its key -- or 0 at the end.
+ */
+PH7_PRIVATE int PH7_HashmapStepNext(ph7_foreach_step *pStep,sxu32 *pnSlot,ph7_hashmap_node **ppNode,sxi64 *piKey)
+{
+	ph7_hashmap *pMap = pStep->xIter.pMap;
+	ph7_hashmap_node *pNode;
+	if( pMap->bVec ){
+		if( pStep->nVecPos >= pMap->nEntry ){
+			return 0;
+		}
+		*piKey = (sxi64)pStep->nVecPos;
+		*pnSlot = pMap->aVec[pStep->nVecPos++];
+		*ppNode = 0;
+		return 1;
+	}
+	pNode = pStep->pCursor;
+	if( pNode == 0 ){
+		return 0;
+	}
+	pStep->pCursor = pNode->pPrev; /* Reverse link */
+	*pnSlot = pNode->nValIdx;
+	*ppNode = pNode;
+	return 1;
+}
+/* ...and the key of what it answered. */
+PH7_PRIVATE void PH7_HashmapStepKey(ph7_hashmap_node *pNode,sxi64 iKey,ph7_value *pKey)
+{
+	if( pNode ){
+		PH7_HashmapExtractNodeKey(pNode,pKey);
+		return;
+	}
+	if( SyBlobLength(&pKey->sBlob) > 0 ){
+		SyBlobRelease(&pKey->sBlob);
+	}
+	pKey->x.iVal = iKey;
+	MemObjSetType(pKey,MEMOBJ_INT);
 }
 /*
  * Unregister a foreach step from the map's active-iterator list. Must run
