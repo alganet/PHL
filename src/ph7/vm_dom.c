@@ -8861,6 +8861,35 @@ static void DomRestoreWarnings(ph7_vm *pVm,phl_dom_errsave sSave)
 	pVm->bErrReport = sSave.bOn;
 }
 /*
+ * How many bytes of a LOCAL file uri come before the path it names, or 0 for
+ * a name that is none -- php's dom_get_valid_file_path(). `file:///` and
+ * `file://localhost/` keep their last slash (the path is absolute); on Windows
+ * that slash goes too, and `file://` straight before a drive (`file://C:\x`)
+ * is one more local form.
+ */
+static int DomFileUriSkip(const char *z,int n)
+{
+#if defined(__WINNT__) || defined(_WIN32)
+	if( n >= 9 && SyStrnicmp(z,"file://",7) == 0 && z[8] == ':' ){
+		return 7;
+	}
+	if( n >= 8 && SyStrnicmp(z,"file:///",8) == 0 ){
+		return 8;
+	}
+	if( n >= 17 && SyStrnicmp(z,"file://localhost/",17) == 0 ){
+		return 17;
+	}
+#else
+	if( n >= 8 && SyStrnicmp(z,"file:///",8) == 0 ){
+		return 7;
+	}
+	if( n >= 17 && SyStrnicmp(z,"file://localhost/",17) == 0 ){
+		return 16;
+	}
+#endif
+	return 0;
+}
+/*
  * Can php's dom_get_valid_file_path resolve this name at all? A plain path (or
  * a file: URL, once its prefix is off) goes through realpath and then
  * expand_filepath, and both refuse a name of MAXPATHLEN-1 bytes or more --
@@ -8878,13 +8907,10 @@ static int DomPathResolvable(ph7_context *pCtx,const char *zFile,int nFile)
 		if( !(nScheme == (int)sizeof("file")-1 && SyStrnicmp(zFile,"file",sizeof("file")-1) == 0) ){
 			return 1;
 		}
-		if( nFile >= (int)sizeof("file:///")-1 && SyStrnicmp(zFile,"file:///",sizeof("file:///")-1) == 0 ){
-			zFile += sizeof("file://")-1;
-			nFile -= (int)sizeof("file://")-1;
-		}else if( nFile >= (int)sizeof("file://localhost/")-1
-		 && SyStrnicmp(zFile,"file://localhost/",sizeof("file://localhost/")-1) == 0 ){
-			zFile += sizeof("file://localhost")-1;
-			nFile -= (int)sizeof("file://localhost")-1;
+		{
+			int nSkip = DomFileUriSkip(zFile,nFile);
+			zFile += nSkip;
+			nFile -= nSkip;
 		}
 	}
 	if( nFile >= nMax - 1 ){
@@ -9185,13 +9211,10 @@ static void DomValidFilePath(ph7_context *pCtx,const char *zFile,int nFile,int b
 	SyBlob *pPath)
 {
 	int nScheme = PH7_VmUrlSchemeLen(zFile,nFile);
-	if( !bVerbatim && nFile >= (int)sizeof("file:///")-1
-	 && SyStrnicmp(zFile,"file:///",sizeof("file:///")-1) == 0 ){
-		/* `file:///a/b` is `/a/b` */
-		DomAbsPath(pCtx,zFile + sizeof("file://")-1,pPath);
-	}else if( !bVerbatim && nFile >= (int)sizeof("file://localhost/")-1
-	 && SyStrnicmp(zFile,"file://localhost/",sizeof("file://localhost/")-1) == 0 ){
-		DomAbsPath(pCtx,zFile + sizeof("file://localhost")-1,pPath);
+	int nSkip = bVerbatim ? 0 : DomFileUriSkip(zFile,nFile);
+	if( nSkip > 0 ){
+		/* `file:///a/b` is `/a/b` (`file:///C:/a` is `C:/a` on Windows) */
+		DomAbsPath(pCtx,zFile + nSkip,pPath);
 	}else if( bVerbatim || nScheme > 0 || DomIsStreamPath(zFile) ){
 		/* (a url is libxml's name for itself, never a path to make absolute --
 		 * a file uri naming another host included) */
@@ -26240,12 +26263,9 @@ static int DomHtml5Create(ph7_context *pCtx,int nArg,ph7_value **apArg,int bFile
 			/* php names a PLAIN file by the path it opened, as a file:// URI,
 			 * and anything a wrapper read by the name as written */
 			const char *zLocal = zSrc;
-			if( nSrc >= (int)sizeof("file:///")-1
-			 && SyStrnicmp(zSrc,"file:///",sizeof("file:///")-1) == 0 ){
-				zLocal = zSrc + sizeof("file://")-1;
-			}else if( nSrc >= (int)sizeof("file://localhost/")-1
-			 && SyStrnicmp(zSrc,"file://localhost/",sizeof("file://localhost/")-1) == 0 ){
-				zLocal = zSrc + sizeof("file://localhost")-1;
+			int nSkip = DomFileUriSkip(zSrc,nSrc);
+			if( nSkip > 0 ){
+				zLocal = zSrc + nSkip;
 			}else if( PH7_VmUrlSchemeLen(zSrc,nSrc) > 0 || DomIsStreamPath(zSrc) ){
 				zLocal = 0;
 			}

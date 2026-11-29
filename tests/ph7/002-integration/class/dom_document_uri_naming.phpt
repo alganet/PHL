@@ -28,7 +28,8 @@ foreach (["$dir/a b#1.xml", "file://$dir/a b#1.xml"] as $source) {
 $legacy = new DOMDocument();
 $legacy->load('data:text/xml,<r/>');
 echo rawurldecode($legacy->documentURI), "\n";
-echo rawurldecode(Dom\XMLDocument::createFromFile('data:text/xml,<r/>')->documentURI), "\n";
+// (php puts `file:///` in front on Windows, `file://` elsewhere)
+echo preg_replace('~^file:///(?=data:)~', 'file://', rawurldecode(Dom\XMLDocument::createFromFile('data:text/xml,<r/>')->documentURI)), "\n";
 echo Dom\HTMLDocument::createFromFile('data:text/html,<p>x</p>', LIBXML_NOERROR)->documentURI, "\n";
 ?>
 --CLEAN--
