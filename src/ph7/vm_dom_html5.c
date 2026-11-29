@@ -6521,15 +6521,33 @@ static int Html5Normalize(SyMemBackend *pAlloc,const char *zSrc,int nSrc,SyBlob 
 	return PH7_OK;
 }
 
+/* Is pNode inside an HTML template's content? Its parent chain meets the
+ * template either directly (a parse, where the content is still the
+ * template's children) or through the content fragment, whose parent is the
+ * template. */
+static int Html5InTemplate(xmlNodePtr pNode)
+{
+	xmlNodePtr pUp;
+	for( pUp = pNode ? pNode->parent : 0 ; pUp ; pUp = pUp->parent ){
+		if( pUp->type == XML_ELEMENT_NODE && pUp->ns && pUp->ns->href
+		 && xmlStrEqual(pUp->ns->href,(const xmlChar *)HTML5_NS)
+		 && xmlStrEqual(pUp->name,(const xmlChar *)"template") ){
+			return 1;
+		}
+	}
+	return 0;
+}
 /*
  * php's tree bridge makes every `id` attribute in no namespace an ID as it
  * converts the finished tree -- in DOCUMENT order, so of two elements sharing
  * a value the first in the document is the one libxml's table answers, and the
  * later one still carries the ID flag (xmlAddID refuses a value it holds, so
- * the flag is set by hand). A template's content is still its children at
- * this point, which is where php's walk meets it too.
+ * the flag is set by hand). Inside a template's content the flag is set and
+ * the table left alone (php 8.5.13, GH-23334): getElementById() and XPath id()
+ * never reach a template's content. bInTemplate says the whole chain is going
+ * into one (a fragment parsed for a template's innerHTML, still loose here).
  */
-PH7_PRIVATE void PH7_Html5RegisterIds(xmlDocPtr pDoc,xmlNodePtr pRoot)
+PH7_PRIVATE void PH7_Html5RegisterIds(xmlDocPtr pDoc,xmlNodePtr pRoot,int bInTemplate)
 {
 	xmlNodePtr pCur = pRoot;
 	while( pCur ){
@@ -6538,7 +6556,8 @@ PH7_PRIVATE void PH7_Html5RegisterIds(xmlDocPtr pDoc,xmlNodePtr pRoot)
 			for( pAttr = pCur->properties ; pAttr ; pAttr = pAttr->next ){
 				if( pAttr->ns == 0 && xmlStrEqual(pAttr->name,(const xmlChar *)"id") ){
 					xmlChar *zVal = xmlNodeListGetString(pDoc,pAttr->children,1);
-					if( xmlAddID(0,pDoc,zVal ? zVal : (const xmlChar *)"",pAttr) == 0 ){
+					if( bInTemplate || Html5InTemplate(pCur)
+					 || xmlAddID(0,pDoc,zVal ? zVal : (const xmlChar *)"",pAttr) == 0 ){
 						pAttr->atype = XML_ATTRIBUTE_ID;
 					}
 					if( zVal ){
@@ -6812,7 +6831,7 @@ static xmlDocPtr Html5Run(
 		Html5StripForeignNs(pDoc->children);
 	}
 	if( pCtx == 0 ){
-		PH7_Html5RegisterIds(pDoc,(xmlNodePtr)pDoc);
+		PH7_Html5RegisterIds(pDoc,(xmlNodePtr)pDoc,0);
 	}
 	if( pbQuirks ){
 		*pbQuirks = sParser.bQuirks;

@@ -43,7 +43,7 @@ $x->documentElement->setAttribute('id', 'z');
 echo "XML document: ", var_export($x->getElementById('z'), true), "\n";
 --EXPECT--
 x: B [1] in BODY
-t: I [t] in #document-fragment
+t: null
 s: g [] in svg
 dup: DIV [a] in BODY
 f: SPAN [fost] in BODY

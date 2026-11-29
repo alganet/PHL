@@ -38,7 +38,7 @@ PH7_PRIVATE xmlDocPtr PH7_Html5Parse(SyMemBackend *pAlloc,const char *zSrc,int n
 	int *pbQuirks);
 PH7_PRIVATE xmlDocPtr PH7_Html5ParseFragment(SyMemBackend *pAlloc,const char *zSrc,int nSrc,
 	const char *zCtxName,const char *zCtxHref,int bQuirks,xmlNodePtr *ppFloor);
-PH7_PRIVATE void PH7_Html5RegisterIds(xmlDocPtr pDoc,xmlNodePtr pRoot);
+PH7_PRIVATE void PH7_Html5RegisterIds(xmlDocPtr pDoc,xmlNodePtr pRoot,int bInTemplate);
 /* `Dom\HTML_NO_DEFAULT_NS` is php's own bit, not one of libxml's, so there is
  * no libxml symbol to bind it to; vm_libxml.c states the same number. */
 #define DOM_HTML_NO_DEFAULT_NS 2147483648LL
@@ -12423,7 +12423,7 @@ static xmlNodePtr DomParseHtmlFragment(ph7_context *pCtx,phl_xmldoc *pShell,xmlN
 				}
 			}
 		}
-		PH7_Html5RegisterIds(pDst,pKid);
+		PH7_Html5RegisterIds(pDst,pKid,DomIsTemplate(pCtxNode));
 		if( pShell ){
 			DomTemplateHarvest(pShell,pKid);
 		}
