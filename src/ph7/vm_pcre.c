@@ -2557,7 +2557,15 @@ static int MbReOnigNameError(ph7_context *pCtx,int errcode,const char *z,int n,P
 	case PCRE2_ERROR_INVALID_SUBPATTERN_NAME:
 		/* a name starting with a digit: as a definition it is an invalid name,
 		 * as \k<1> / \g<1> a numbered reference, which a pattern with named
-		 * groups refuses (and one without takes -- PCRE2 does not) */
+		 * groups refuses (and one without takes -- PCRE2 does not). PCRE2
+		 * 10.42 points at the name's first byte, later ones past the digit:
+		 * walk back to the byte after the opening < or ' either way. */
+		if( i > n ){
+			i = n;
+		}
+		while( i > 0 && z[i-1] != '<' && z[i-1] != '\'' ){
+			i--;
+		}
 		if( i >= 3 && i <= n && (z[i-1] == '<' || z[i-1] == '\'')
 			&& (z[i-2] == 'k' || z[i-2] == 'g') && z[i-3] == '\\' ){
 			if( !MbReDefinesName(z,n) ){
@@ -3889,7 +3897,7 @@ static int MbReRewrite(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,Sy
 	struct { sxu32 iAt; int bLook; int bExt; int iKind; sxu32 iDrop; int bSecond; } aGroup[64];
 	int bMb2 = pRow->iKind == MBRE_MB2;
 	int nGroup = 0,bClass = 0,iErr = 0;
-	int bAtomBad = 0,iQ = 0;   /* iQ: 0 bare, 1 `*+?` (takes ? or +), 2 interval (takes ?), 3 closed */
+	int bAtomBad = 0,iQ = 0,bBraceLit = 0;   /* iQ: 0 bare, 1 `*+?` (takes ? or +), 2 interval (takes ?), 3 closed */
 	sxi64 iAtom = -1;
 	sxu32 i = 0,j;
 	while( i < n ){
@@ -3945,7 +3953,11 @@ static int MbReRewrite(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,Sy
 					k++;
 					while( k < n && z[k] >= '0' && z[k] <= '9' ){ b = b < 1000000 ? b * 10 + (sxu32)(z[k] - '0') : b; bB = 1; k++; }
 				}
-				if( k >= n || z[k] != '}' || !(bA || bB) || iAtom < 0 ){
+				if( k >= n || z[k] != '}' || !(bA || bB) ){
+					bBraceLit = 1;
+					goto literal;
+				}
+				if( iAtom < 0 ){
 					goto literal;
 				}
 				if( a > 100000 || b > 100000 ){
@@ -4226,6 +4238,12 @@ literal:
 		iAtom = SyBlobLength(pOut);
 		bAtomBad = c == '^' || c == '$';
 		iQ = 0;
+		if( bBraceLit ){
+			/* a `{` Oniguruma takes as no interval is a literal; PCRE2 10.43+
+			 * reads `{ 1}` and `{,}` as quantifiers, so spell it escaped */
+			SyBlobAppend(pOut,"\\",1);
+			bBraceLit = 0;
+		}
 		SyBlobAppend(pOut,&z[i++],1);
 		while( i < n && ((unsigned char)z[i] & 0xC0) == 0x80 ){
 			SyBlobAppend(pOut,&z[i++],1);
