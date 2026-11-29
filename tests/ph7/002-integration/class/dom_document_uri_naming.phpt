@@ -10,9 +10,11 @@ dom
 $dir = __DIR__ . '/dom_document_uri_naming.d';
 @mkdir($dir);
 file_put_contents("$dir/a b#1.xml", '<r/>');
-// the form, and the two last components (the directory part is the machine's)
+// the form, and the two last components (the directory part is the machine's).
+// Decoded: libxml 2.9 stores a loaded name escaped (`a%20b%231.xml`,
+// `data%3Atext/...`) and 2.13+ keeps it as written; php passes either through.
 $name = fn($uri) => (str_starts_with($uri, 'file://') ? 'file:// ' : 'path    ')
-    . implode('/', array_slice(explode('/', str_replace('\\', '/', $uri)), -2));
+    . rawurldecode(implode('/', array_slice(explode('/', str_replace('\\', '/', $uri)), -2)));
 
 foreach (["$dir/a b#1.xml", "file://$dir/a b#1.xml"] as $source) {
     echo $name(Dom\XMLDocument::createFromFile($source)->documentURI), "\n";
@@ -25,19 +27,19 @@ foreach (["$dir/a b#1.xml", "file://$dir/a b#1.xml"] as $source) {
 // a stream is named by itself, never as a path under the working directory
 $legacy = new DOMDocument();
 $legacy->load('data:text/xml,<r/>');
-echo $legacy->documentURI, "\n";
-echo Dom\XMLDocument::createFromFile('data:text/xml,<r/>')->documentURI, "\n";
+echo rawurldecode($legacy->documentURI), "\n";
+echo rawurldecode(Dom\XMLDocument::createFromFile('data:text/xml,<r/>')->documentURI), "\n";
 echo Dom\HTMLDocument::createFromFile('data:text/html,<p>x</p>', LIBXML_NOERROR)->documentURI, "\n";
 ?>
 --CLEAN--
 <?php @unlink(__DIR__ . "/dom_document_uri_naming.d/a b#1.xml"); @rmdir(__DIR__ . "/dom_document_uri_naming.d"); ?>
 --EXPECT--
-file:// dom_document_uri_naming.d/a%20b%231.xml
-file:// dom_document_uri_naming.d/a%20b%231.xml
-path    dom_document_uri_naming.d/a%20b%231.xml
-file:// dom_document_uri_naming.d/a%20b%231.xml
-file:// dom_document_uri_naming.d/a%20b%231.xml
-path    dom_document_uri_naming.d/a%20b%231.xml
-data%3Atext/xml,%3Cr/%3E
-file://data%3Atext/xml,%3Cr/%3E
+file:// dom_document_uri_naming.d/a b#1.xml
+file:// dom_document_uri_naming.d/a b#1.xml
+path    dom_document_uri_naming.d/a b#1.xml
+file:// dom_document_uri_naming.d/a b#1.xml
+file:// dom_document_uri_naming.d/a b#1.xml
+path    dom_document_uri_naming.d/a b#1.xml
+data:text/xml,<r/>
+file://data:text/xml,<r/>
 data:text/html,<p>x</p>

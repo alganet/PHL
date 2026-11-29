@@ -8904,10 +8904,12 @@ static int DomPathResolvable(ph7_context *pCtx,const char *zFile,int nFile)
 	return 1;
 }
 /*
- * php_is_stream_path: a name whose scheme is followed by `://` -- or the one
- * scheme that is not, `data:` -- is a stream's own name.
+ * A name whose scheme is followed by `://` is a stream's own name. bData adds
+ * the one scheme that is not, `data:`, for the doors that open by name; php's
+ * php_is_stream_path() itself -- the test xml_document.c puts in front of the
+ * `file://` it adds -- knows no such exception.
  */
-static int DomIsStreamPath(const char *z)
+static int DomIsStreamPathAs(const char *z,int bData)
 {
 	int n = 0;
 	if( z == 0 ){
@@ -8918,17 +8920,24 @@ static int DomIsStreamPath(const char *z)
 		n++;
 	}
 	return z[n] == ':' && n > 1
-		&& ((z[n+1] == '/' && z[n+2] == '/') || (n == 4 && SyStrnicmp(z,"data",4) == 0));
+		&& ((z[n+1] == '/' && z[n+2] == '/') || (bData && n == 4 && SyStrnicmp(z,"data",4) == 0));
+}
+static int DomIsStreamPath(const char *z)
+{
+	return DomIsStreamPathAs(z,1);
 }
 /*
  * The modern documents' URI is a URI: php puts `file://` in front of the name
  * libxml gave a file the parser read, unless it is already one or names a
  * stream of its own. (php's own form on Windows is `file:///` + the drive.)
+ * A `data:` name is NOT a stream's here: libxml 2.9 stored it escaped
+ * (`data%3A...`), so the question never came up, but 2.13+ stores it as
+ * written and php then answers `file://data:...`.
  */
 static xmlChar * DomFileUri(const xmlChar *zName)
 {
 	xmlChar *zOut;
-	if( zName == 0 || DomIsStreamPath((const char *)zName)
+	if( zName == 0 || DomIsStreamPathAs((const char *)zName,0)
 	 || xmlStrncmp(zName,(const xmlChar *)"file:/",6) == 0 ){
 		return zName ? xmlStrdup(zName) : 0;
 	}
