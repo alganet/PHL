@@ -30,7 +30,7 @@ function t(string $label, callable $f): void
 $finfo = new finfo();
 $typed = new finfo(FILEINFO_MIME_TYPE);
 
-echo "-- an empty name, whose ValueError names argument #2 either way\n";
+echo "-- an empty name, whose ValueError names each door's own argument\n";
 t('the method',           fn() => $finfo->file(''));
 t('the function',         fn() => finfo_file($finfo, ''));
 t('mime_content_type names its own', fn() => mime_content_type(''));
@@ -133,8 +133,8 @@ stream_wrapper_unregister('phltfinfo');
 unlink($file);
 rmdir($dir);
 --EXPECT--
--- an empty name, whose ValueError names argument #2 either way
-the method                                   'ValueError: finfo::file(): Argument #2 ($flags) must not be empty'
+-- an empty name, whose ValueError names each door's own argument
+the method                                   'ValueError: finfo::file(): Argument #1 ($filename) must not be empty'
 the function                                 'ValueError: finfo_file(): Argument #2 ($filename) must not be empty'
 mime_content_type names its own              'ValueError: mime_content_type(): Argument #1 ($filename) must not be empty'
 -- a NUL byte is the ordinary path refusal

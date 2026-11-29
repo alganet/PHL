@@ -2300,9 +2300,8 @@ static int FinfoReadPath(ph7_context *pCtx,const char *zPath,int nPath,SyBlob *p
 /*
  * The body of finfo::file() and finfo_file(): the directory shortcut, then the
  * stream, then the analysis. iArgPos is which argument number the empty-name
- * ValueError names -- php's check is written for the procedural signature, so
- * it says #2 in both doors and picks up the METHOD's name for #2 in the method
- * one.
+ * ValueError names -- the method's own #1 ($filename) since php 8.5.13
+ * (GH-24289), the function's #2.
  */
 static int FinfoFileCommon(ph7_context *pCtx,int nArg,ph7_value **apArg,int iFlags,int nSkip,
 	int iErrPos,const char *zErrName)
@@ -2398,10 +2397,8 @@ static int vm_builtin_finfo_file(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( !FinfoFlagsOf(pCtx,PH7_ContextThis(pCtx),&iFlags) ){
 		return PH7_OK;
 	}
-	/* php's check is written for the PROCEDURAL signature, so it names argument
-	 * #2 -- and picks up whatever argument #2 is called in the door it was
-	 * raised through, which is `$flags` here and `$filename` there. */
-	return FinfoFileCommon(pCtx,nArg,apArg,iFlags,0,2,"flags");
+	/* the method names its own argument #1 (php 8.5.13, GH-24289) */
+	return FinfoFileCommon(pCtx,nArg,apArg,iFlags,0,1,"filename");
 }
 /* finfo::buffer(string $string, int $flags = FILEINFO_NONE, $context = null) */
 static int vm_builtin_finfo_buffer(ph7_context *pCtx,int nArg,ph7_value **apArg)
