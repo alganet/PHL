@@ -12,6 +12,7 @@
  */
 #include <sys/types.h>
 #include <string.h>
+#include <stdint.h>
 #include <limits.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -1243,7 +1244,7 @@ PH7_PRIVATE int PH7_OsStackBounds(const char **pzLow,const char **pzHigh)
 	if( getrlimit(RLIMIT_STACK,&sLimit) == 0 && sLimit.rlim_cur != RLIM_INFINITY && sLimit.rlim_cur > 0 ){
 		nSize = sLimit.rlim_cur;
 	}
-	if( (rlim_t)(zHere - (const char *)0) <= nSize ){
+	if( (rlim_t)(uintptr_t)zHere <= nSize ){   /* (clang refuses `p - (char *)0`) */
 		return 0;
 	}
 	*pzHigh = zHere;
