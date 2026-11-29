@@ -3371,6 +3371,10 @@ static SyToken * AssertRenderMemberModifiers(SyToken *pIn,SyToken *pEnd,SyBlob *
 		if( iFlags & ASRT_MOD_ABSTRACT ) SyBlobAppend(pOut,"abstract ",sizeof("abstract ")-1);
 		if( iFlags & ASRT_MOD_FINAL ) SyBlobAppend(pOut,"final ",sizeof("final ")-1);
 		if( iFlags & ASRT_MOD_READONLY ) SyBlobAppend(pOut,"readonly ",sizeof("readonly ")-1);
+	}else if( iFlags & ASRT_MOD_FINAL ){
+		/* a constant keeps one modifier past its visibility: php 8.5.13's export
+		 * writes `public final const` */
+		SyBlobAppend(pOut,"final ",sizeof("final ")-1);
 	}
 	/* The last modifier's trailing space is the one before the member. */
 	pOut->nByte--;

@@ -84,7 +84,7 @@ assert(false && new class {
     }
 
     public $v;
-    public const Y = 2;
+    public final const Y = 2;
     public static $w;
 })
 assert(false && function () {
