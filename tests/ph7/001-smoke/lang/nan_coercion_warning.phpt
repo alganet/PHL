@@ -90,7 +90,6 @@ int(3)
 string(3) "NAN"
 string(3) "NAN"
 string(5) "NAN,1"
-  [2] unexpected NAN value was coerced to string
 NAN
   [2] unexpected NAN value was coerced to string
 string(3) "NAN"

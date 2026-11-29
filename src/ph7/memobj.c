@@ -2637,14 +2637,9 @@ static void MemObjDumpRealValue(ph7_vm *pVm,SyBlob *pOut,ph7_real rVal)
  */
 PH7_PRIVATE void PH7_MemObjPrintRInline(SyBlob *pOut,ph7_value *pObj)
 {
-	/* print_r RENDERS through the string coercion -- unlike var_dump and
-	 * var_export, which describe the value instead -- so php's NaN warning
-	 * belongs here too, once per value it prints. */
-	if( (pObj->iFlags & (MEMOBJ_REAL|MEMOBJ_STRING)) == MEMOBJ_REAL
-	 && pObj->pVm && PH7_IS_NAN(pObj->rVal) ){
-		VmErrorFormat(pObj->pVm,PH7_CTX_WARNING,
-			"unexpected NAN value was coerced to string");
-	}
+	/* (No NaN warning: php 8.5.13's print_r writes a float through its own
+	 * smart_str double formatting, not the string coercion, and says nothing --
+	 * at the top level, in an array or in an object alike.) */
 	if( pObj->iFlags & MEMOBJ_NULL ){
 		return;
 	}
