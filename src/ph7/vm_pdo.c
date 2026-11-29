@@ -1987,10 +1987,11 @@ static int vm_builtin_PDOStatement_bindColumn(ph7_context *pCtx,int nArg,ph7_val
 		if( iPos == 0 ){
 			/* php routes this one through the error mode like any layer refusal:
 			 * a warning in silent and warning modes, a throw in exception mode --
-			 * and the column is simply not bound either way. */
+			 * and the column is simply not bound either way, so the call answers
+			 * false (really_register_bound_param's 0). */
 			SyBlob sMsg;
 			sxi32 rcWarn;
-			ph7_result_bool(pCtx,1);
+			ph7_result_bool(pCtx,0);
 			SyBlobInit(&sMsg,&pCtx->pVm->sAllocator);
 			SyBlobFormat(&sMsg,"Did not find column name '%.*s' in the defined "
 				"columns; it will not be bound",nName,zName ? zName : "");

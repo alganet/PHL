@@ -63,7 +63,7 @@ typed int                => 1
 per row                  => ["a","b"]
 unknown name             => unknown name             => PDOException: SQLSTATE[HY000]: General error: Did not find column name 'nope' in the defined columns; it will not be bound
 unknown name silent      => warning[2] PDOStatement::bindColumn(): SQLSTATE[HY000]: General error: Did not find column name 'nope' in the defined columns; it will not be bound
-[true,true,null]
+[false,true,null]
 index 0                  => index 0                  => ValueError: PDOStatement::bindColumn(): Argument #1 ($column) must be greater than or equal to 1
 index 9                  => index 9                  => ValueError: Invalid column index
 fetchAll BOUND           => [[true,true],"b"]
