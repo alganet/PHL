@@ -9,7 +9,7 @@ mb_http_input() and mb_http_output() report and set the HTTP encodings
 <?php
 // mb_http_input() answers what the last mb_parse_str() identified and the
 // input LIST; mb_http_output() follows output_encoding/default_charset until a
-// script sets it, takes any prefix of "pass" as "pass", and then stays put.
+// script sets it, takes "pass" spelled exactly (a prefix of it is no name since php 8.5.13), and then stays put.
 set_error_handler(function ($no, $msg) { echo "W: $msg\n"; return true; });
 $t = function ($label, $f) { echo $label, ': '; try { echo json_encode($f()); } catch (Throwable $t) { echo get_class($t), ': ', $t->getMessage(); } echo "\n"; };
 $t('start', fn() => [mb_http_output(), mb_http_input(), mb_http_input('I'), mb_http_input('L')]);
@@ -58,11 +58,11 @@ prefix output_encoding: "pass"
 set "latin1": [true,"ISO-8859-1"]
 set "pass": [true,"pass"]
 set "PASS": ValueError: mb_http_output(): Argument #1 ($encoding) must be a valid encoding, "PASS" given
-set "pa": [true,"pass"]
-set "p": [true,"pass"]
+set "pa": ValueError: mb_http_output(): Argument #1 ($encoding) must be a valid encoding, "pa" given
+set "p": ValueError: mb_http_output(): Argument #1 ($encoding) must be a valid encoding, "p" given
 set "passx": ValueError: mb_http_output(): Argument #1 ($encoding) must be a valid encoding, "passx" given
 set "nope": ValueError: mb_http_output(): Argument #1 ($encoding) must be a valid encoding, "nope" given
-set "": [true,"pass"]
+set "": ValueError: mb_http_output(): Argument #1 ($encoding) must be a valid encoding, "" given
 set "UTF-8\u0000x": ValueError: mb_http_output(): Argument #1 ($encoding) must not contain any null bytes
 set "utf8": [true,"UTF-8"]
 latched: "UTF-8"

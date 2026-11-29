@@ -10918,11 +10918,12 @@ PH7_PRIVATE int PH7_builtin_mb_preferred_mime_name_f(ph7_context *pCtx,int nArg,
  * ---------------------------------------------------------------------------
  */
 #define MB_NAME_PASS (-2)
-/* php's php_mb_get_encoding_or_pass() compares with strncmp(name, "pass", len),
- * so EVERY prefix of "pass" -- the empty name included -- means "pass". */
+/* php's php_mb_get_encoding_or_pass(): the name "pass" exactly. (Before php
+ * 8.5.13 it compared strncmp(name, "pass", len), so every prefix -- the empty
+ * name included -- meant "pass" too.) */
 static int MbIsPassName(const char *z,int n)
 {
-	return n <= 4 && SyMemcmp(z,"pass",(sxu32)n) == 0;
+	return n == 4 && SyMemcmp(z,"pass",4) == 0;
 }
 /* What php_get_{internal,input,output}_encoding() answer: the directive, else
  * default_charset, else UTF-8. */
@@ -11716,8 +11717,7 @@ PH7_PRIVATE int PH7_builtin_mb_http_input_f(ph7_context *pCtx,int nArg,ph7_value
  * string|bool mb_http_output(?string $encoding = null)
  *  The HTTP output encoding: what output_encoding or default_charset names
  *  until a script sets one here, after which the configuration no longer moves
- *  it. "pass" is a name it takes -- and so is every prefix of it, the empty
- *  name included, which is php's strncmp.
+ *  it. "pass" is a name it takes, spelled exactly (php 8.5.13).
  */
 PH7_PRIVATE int PH7_builtin_mb_http_output_f(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
