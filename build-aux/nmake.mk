@@ -97,9 +97,13 @@ coverage_CFLAGS = $(BASE_CFLAGS) /Od /Zi $(coverage_DEFINES:-=/) $(coverage_EXTR
 
 # Per-mode LDFLAGS (used by patterns.mk generated link rules)
 # bcrypt.lib provides BCryptGenRandom, used by SyOSCSPRNG in src/sx/sxrand.c.
-full_LDFLAGS = /nologo /link advapi32.lib bcrypt.lib ws2_32.lib $(PCRE2_LIBS) $(LIBXML2_LIBS) $(SQLITE3_LIBS) $(CURL_LIBS) $(ZLIB_LIBS) $(OPENSSL_LIBS) /subsystem:console /entry:mainCRTStartup
-tiny_LDFLAGS = /nologo /link advapi32.lib bcrypt.lib /subsystem:console /entry:mainCRTStartup
-coverage_LDFLAGS = /nologo /link advapi32.lib bcrypt.lib dbghelp.lib ws2_32.lib $(PCRE2_LIBS) $(LIBXML2_LIBS) $(SQLITE3_LIBS) $(CURL_LIBS) $(ZLIB_LIBS) $(OPENSSL_LIBS) /subsystem:console /entry:mainCRTStartup
+# /STACK: the 8 MB main-thread stack Linux and macOS give by default (MSVC links 1 MB).
+# The parser and compiler refuse a too-deep expression when the stack floor nears, so
+# the depth that refusal lands at, and whether a deep script overflows first, follows
+# this number; php.exe links /stack:67108864 for the same reason.
+full_LDFLAGS = /nologo /link advapi32.lib bcrypt.lib ws2_32.lib $(PCRE2_LIBS) $(LIBXML2_LIBS) $(SQLITE3_LIBS) $(CURL_LIBS) $(ZLIB_LIBS) $(OPENSSL_LIBS) /STACK:8388608 /subsystem:console /entry:mainCRTStartup
+tiny_LDFLAGS = /nologo /link advapi32.lib bcrypt.lib /STACK:8388608 /subsystem:console /entry:mainCRTStartup
+coverage_LDFLAGS = /nologo /link advapi32.lib bcrypt.lib dbghelp.lib ws2_32.lib $(PCRE2_LIBS) $(LIBXML2_LIBS) $(SQLITE3_LIBS) $(CURL_LIBS) $(ZLIB_LIBS) $(OPENSSL_LIBS) /STACK:8388608 /subsystem:console /entry:mainCRTStartup
 
 LDFLAGS = $(full_LDFLAGS)
 
