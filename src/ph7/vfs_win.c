@@ -1758,8 +1758,13 @@ static int WinFile_Open(const char *zPath,int iOpenMode,ph7_value *pResource,voi
 		 * whole mask left such a handle with no READ access at all -- every
 		 * read on one answered false where php reads the file. (Invisible until
 		 * the mode grammar started seeing the `+` of `ab+`.) */
+		/* FILE_READ_DATA on the write-only `a` too: LockFileEx refuses a
+		 * handle with neither read nor write DATA access, so flock() and
+		 * file_put_contents(LOCK_EX|FILE_APPEND) failed on one where php
+		 * (whose CRT handle has GENERIC_WRITE) locks it. The stream layer
+		 * keeps such a handle unreadable itself (IoPrivateRawRead). */
 		dwAccess = (iOpenMode & PH7_IO_OPEN_RDWR)
-			? (GENERIC_READ|FILE_APPEND_DATA) : FILE_APPEND_DATA;
+			? (GENERIC_READ|FILE_APPEND_DATA) : (FILE_READ_DATA|FILE_APPEND_DATA);
 	}
 	if( iOpenMode & PH7_IO_OPEN_TEMP ){
 		/* File is temporary */

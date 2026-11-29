@@ -1064,6 +1064,15 @@ static ph7_int64 IoPrivateRawRead(io_private *pDev,void *pBuf,ph7_int64 nLen)
 	ph7_int64 n;
 	pDev->bTimedOut = 0;
 	errno = 0;
+#ifdef __WINNT__
+	if( pDev->pStream == &sWinFileStream && pDev->zMode[0] == 'a'
+	 && strchr(pDev->zMode,'+') == 0 ){
+		/* the write-only append handle, which the OS would read now that it
+		 * carries FILE_READ_DATA for locking: php's EBADF, as before */
+		errno = EBADF;
+		return -1;
+	}
+#endif
 	n = pDev->pStream->xRead(pDev->pHandle,pBuf,nLen);
 	if( n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)
 	 && pDev->bHasTimeout && !pDev->bNonBlock ){
