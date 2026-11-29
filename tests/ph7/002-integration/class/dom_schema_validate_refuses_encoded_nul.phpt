@@ -21,6 +21,9 @@ file_put_contents("$dir/x", $xsd);
 file_put_contents("$dir/y", $rng);
 file_put_contents("$dir/ok.xsd", $xsd);
 set_error_handler(function ($no, $str) use ($dir, $real) {
+    // libxml 2.13 reworded its loader's warning ("failed to load external entity
+    // \"X\"" became "failed to load \"X\": <reason>"); php prints its own build's
+    $str = preg_replace('/failed to load (?:external entity )?("[^"]*")(?:: No such file or directory)?/', 'failed to load $1', $str);
     echo "  warning: ", str_replace([$real, $dir], 'DIR', $str), "\n";
     return true;
 });
@@ -39,12 +42,12 @@ rmdir($dir);
 
 --EXPECT--
 schema x%00z:   warning: DOMDocument::schemaValidate(): URI must not contain percent-encoded NUL bytes
-  warning: DOMDocument::schemaValidate(): I/O warning : failed to load external entity "DIR/x%00z"
+  warning: DOMDocument::schemaValidate(): I/O warning : failed to load "DIR/x%00z"
   warning: DOMDocument::schemaValidate(): Failed to locate the main schema resource at 'DIR/x%00z'.
   warning: DOMDocument::schemaValidate(): Invalid Schema
 false
 rng y%00z:   warning: DOMDocument::relaxNGValidate(): URI must not contain percent-encoded NUL bytes
-  warning: DOMDocument::relaxNGValidate(): I/O warning : failed to load external entity "DIR/y%00z"
+  warning: DOMDocument::relaxNGValidate(): I/O warning : failed to load "DIR/y%00z"
   warning: DOMDocument::relaxNGValidate(): xmlRelaxNGParse: could not load DIR/y%00z
   warning: DOMDocument::relaxNGValidate(): Invalid RelaxNG
 false

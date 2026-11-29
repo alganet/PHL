@@ -11,6 +11,11 @@ log_errors=0
 html_errors=0
 --FILE--
 <?php
+// libxml words a failed XPath function call its own way (2.9: two warnings,
+// "xmlXPathCompOpEval: ..." then "Unregistered function"; 2.13+: one), and php
+// passes its build's words on; what is pinned is THAT the call warned
+$warned = false;
+set_error_handler(function ($no, $str) use (&$warned) { $warned = $no === E_WARNING; return true; });
 $catalog = new DOMDocument();
 $catalog->loadXML('<list xmlns:k="urn:kind"><k:item>pen</k:item></list>');
 
@@ -29,6 +34,7 @@ $xp->__construct($catalog);
 var_dump($xp->registerNodeNamespaces);
 var_dump($xp->evaluate('string(//k:item)'));
 var_dump($xp->evaluate('php:function("ucfirst", "pen")'));
+echo 'warned: ', var_export($warned, true), "\n"; $warned = false;
 
 // the prefixes come back, the PHP functions do not
 $xp->registerNamespace('php', 'http://php.net/xpath');
@@ -39,19 +45,16 @@ try {
 }
 $xp->registerNamespace('u', 'urn:upper');
 var_dump($xp->evaluate('u:up("pen")'));
+echo 'warned: ', var_export($warned, true), "\n";
 ?>
---EXPECTF--
+--EXPECT--
 bool(false)
 string(3) "Pen"
 string(3) "PEN"
 bool(true)
 string(3) "pen"
-
-Warning: DOMXPath::evaluate(): xmlXPathCompOpEval: function function bound to undefined prefix php in %s on line 19
 bool(false)
+warned: true
 No callbacks were registered
-
-Warning: DOMXPath::evaluate(): xmlXPathCompOpEval: function up not found in %s on line 29
-
-Warning: DOMXPath::evaluate(): Unregistered function in %s on line 29
 bool(false)
+warned: true

@@ -12,7 +12,9 @@ foreach ([-1, 1 << 30, 1 << 25, LIBXML_NOXMLDECL, LIBXML_HTML_NOIMPLIED, LIBXML_
   echo "$o: "; t(fn() => Dom\XMLDocument::createFromString($x, $o));
 }
 echo "-- override encoding\n";
-foreach (['UTF-8', 'latin1', 'ascii', 'nope', '', "UTF-8\0x", null] as $e) {
+// (not '': libxml 2.13+ answers its encoding lookup for the empty name and
+// 2.9 does not, so php accepts or refuses it per its build)
+foreach (['UTF-8', 'latin1', 'ascii', 'nope', "UTF-8\0x", null] as $e) {
   echo var_export($e, true), ": "; t(fn() => Dom\XMLDocument::createFromString($x, 0, $e));
 }
 echo "-- order\n";
@@ -42,7 +44,6 @@ t(fn() => Dom\XMLDocument::createFromFile(__FILE__ . '.missing', 0, 'nope'));
 'latin1': ok
 'ascii': ok
 'nope': ValueError: Dom\XMLDocument::createFromString(): Argument #3 ($overrideEncoding) must be a valid document encoding
-'': ValueError: Dom\XMLDocument::createFromString(): Argument #3 ($overrideEncoding) must be a valid document encoding
 'UTF-8' . "\0" . 'x': ValueError: Dom\XMLDocument::createFromString(): Argument #3 ($overrideEncoding) must not contain any null bytes
 NULL: ok
 -- order
