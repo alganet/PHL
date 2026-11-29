@@ -20,15 +20,15 @@ foreach ($cases as $src) {
     file_put_contents("$dir/t.php", "<?php\n$src\n");
     $out = [];
     exec(escapeshellarg(PHP_BINARY) . ' -n -d display_errors=1 -d log_errors=0 ' . escapeshellarg("$dir/t.php") . ' 2>&1', $out, $rc);
-    $out = array_values(array_filter(array_map(fn($l) => preg_replace(['/ in \S+ on line (\d+)/', '/ in \S+:(\d+)$/'], [' @$1', ' @$1'], $l), $out), fn($l) => $l !== ''));
+    $out = array_values(array_filter(array_map(fn($l) => preg_replace(['/ in \S+ on line (\d+)/', '/ in \S+:(\d+)$/', '/(?<=\{closure:)\S*?phl-implnull-\d+[\\\\\/]t\.php/'], [' @$1', ' @$1', 't.php'], $l), $out), fn($l) => $l !== ''));
     echo $src, " => [", implode("|", $out), "] ", $rc, "\n";
 }
 unlink("$dir/t.php");
 rmdir($dir);
 ?>
---EXPECTF--
-$f = function (string $b = null) {}; => [Fatal error: {closure:/tmp/phl-implnull-%d/t.php:2}(): Cannot use null as the default for non-nullable parameter $b; write the explicit ?T type instead @2|Stack trace:|#0 {main}] 255
-$f = fn(string $b = null) => 1; => [Fatal error: {closure:/tmp/phl-implnull-%d/t.php:2}(): Cannot use null as the default for non-nullable parameter $b; write the explicit ?T type instead @2|Stack trace:|#0 {main}] 255
+--EXPECT--
+$f = function (string $b = null) {}; => [Fatal error: {closure:t.php:2}(): Cannot use null as the default for non-nullable parameter $b; write the explicit ?T type instead @2|Stack trace:|#0 {main}] 255
+$f = fn(string $b = null) => 1; => [Fatal error: {closure:t.php:2}(): Cannot use null as the default for non-nullable parameter $b; write the explicit ?T type instead @2|Stack trace:|#0 {main}] 255
 class C { function m() { return function (int $x = null) {}; } } => [Fatal error: {closure:C::m():2}(): Cannot use null as the default for non-nullable parameter $x; write the explicit ?T type instead @2|Stack trace:|#0 {main}] 255
 function g() { $f = static fn(int $x = null) => 1; } => [Fatal error: {closure:g():2}(): Cannot use null as the default for non-nullable parameter $x; write the explicit ?T type instead @2|Stack trace:|#0 {main}] 255
 function f(string $b = null) {} => [Fatal error: f(): Cannot use null as the default for non-nullable parameter $b; write the explicit ?T type instead @2|Stack trace:|#0 {main}] 255

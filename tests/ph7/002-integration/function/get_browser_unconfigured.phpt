@@ -26,7 +26,9 @@ var_dump(array_key_exists('browscap', ini_get_all('core', false)));
 echo new ReflectionFunction('get_browser'), "\n";
 try { get_browser([]); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
 try { get_browser('a', 'b', 'c'); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
-$f = get_extension_funcs('standard'); $i = array_search('get_browser', $f); var_dump($f[$i - 1], $f[$i + 1]);
+$f = get_extension_funcs('standard'); $i = array_search('get_browser', $f);
+// (php declares sys_getloadavg() only where getloadavg() exists: not on Windows)
+var_dump($f[$i - 1] === (function_exists('sys_getloadavg') ? 'sys_getloadavg' : 'parse_ini_string'), $f[$i + 1]);
 var_dump((new ReflectionFunction('get_browser'))->getExtensionName());
 $k = array_keys((new ReflectionExtension('Core'))->getINIEntries()); var_dump(in_array('browscap', $k));
 
@@ -68,7 +70,7 @@ Function [ <internal:standard> function get_browser ] {
 
 TypeError: get_browser(): Argument #1 ($user_agent) must be of type ?string, array given
 ArgumentCountError: get_browser() expects at most 2 arguments, 3 given
-string(14) "sys_getloadavg"
+bool(true)
 string(5) "crc32"
 string(8) "standard"
 bool(true)

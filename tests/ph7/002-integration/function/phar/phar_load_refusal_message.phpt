@@ -15,7 +15,7 @@ foreach (['missing.phar', 'plain.txt', '', 'sub/'] as $name) {
     try {
         var_dump(Phar::loadPhar($name));
     } catch (PharException $e) {
-        echo str_replace($dir, 'DIR', $e->getMessage()), "\n";
+        echo str_replace([$dir, strtr($dir, '/', '\\'), strtr($dir, '\\', '/')], 'DIR', $e->getMessage()), "\n";
     }
 }
 ?>

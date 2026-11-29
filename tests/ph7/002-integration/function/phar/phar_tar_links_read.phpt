@@ -38,7 +38,7 @@ $p = new PharData("$d/l.tar");
 foreach (['sym', 'hard', 'dir/rel', 'dir/abs', 'dir/chain', 'dangling', 'loop1'] as $n) {
     $r = @file_get_contents("phar://$d/l.tar/$n");
     echo str_pad($n, 10), ' read: ', var_export($r, true),
-        $r === false ? ' (' . str_replace($d, 'D', error_get_last()['message']) . ')' : '',
+        $r === false ? ' (' . str_replace([$d, strtr($d, '/', '\\'), strtr($d, '\\', '/')], 'D', error_get_last()['message']) . ')' : '',
         ', getContent: ', var_export($p[$n]->getContent(), true), "\n";
 }
 $p['sym'] = 'own';

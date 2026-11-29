@@ -61,8 +61,9 @@ $dom_val_run = static function (callable $fn) use (&$dom_val_said, $dom_val_dir)
         // A message naming the FILE is libxml's own I/O wording and differs
         // between its versions ("failed to load external entity" against
         // "failed to load ...: No such file or directory"), so only the fact
-        // that it arrived is pinned.
-        $answer .= ' | ' . (str_contains($extra, $dom_val_dir)
+        // that it arrived is pinned. (By the directory's own name: Windows
+        // spells the path before it with backslashes.)
+        $answer .= ' | ' . (str_contains($extra, basename($dom_val_dir))
             ? '(path diagnostic)' : $extra);
     }
     return $answer;

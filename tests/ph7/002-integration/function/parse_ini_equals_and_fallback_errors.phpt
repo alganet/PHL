@@ -15,8 +15,8 @@ foreach (["a=TRUE=", "a=null="] as $s) foreach ([INI_SCANNER_NORMAL, INI_SCANNER
 echo "-> where the value was not complete, it is END_OF_LINE\n";
 foreach (["a=1 |=", "a=~=", "a=!=", "a=(1=", "a=(="] as $s) t($s);
 echo "-> a one-byte variable name right before :- is a syntax error\n";
-putenv('PHLINIAB=env'); putenv('X=ex');
-foreach (['a=${x:-y}', 'a=${X:-y}', 'a=${x:-}', 'a=${x:-y', 'a=${ :-y}', 'a=${ab:-y}', 'a=${PHLINIAB:-y}', 'a=${x :-y}', 'a=${a:b:-y}', 'a="q${ab:-z}r"', 'a=${X}'] as $s) t($s);
+putenv('PHLINIAB=env'); putenv('X=ex');   // (Windows names fold case: no unset row may be spelled x)
+foreach (['a=${x:-y}', 'a=${X:-y}', 'a=${x:-}', 'a=${x:-y', 'a=${ :-y}', 'a=${ab:-y}', 'a=${PHLINIAB:-y}', 'a=${q :-y}', 'a=${a:b:-y}', 'a="q${ab:-z}r"', 'a=${X}'] as $s) t($s);
 --EXPECT--
 -> an = ends the value; after a complete one it is the unexpected token
 "a==" 0: false syntax error, unexpected '=' in Unknown on line 1
@@ -77,7 +77,7 @@ foreach (['a=${x:-y}', 'a=${X:-y}', 'a=${x:-}', 'a=${x:-y', 'a=${ :-y}', 'a=${ab
 
 "a=${ab:-y}" 0: {"a":"y"} -
 "a=${PHLINIAB:-y}" 0: {"a":"env"} -
-"a=${x :-y}" 0: {"a":"y"} -
+"a=${q :-y}" 0: {"a":"y"} -
 "a=${a:b:-y}" 0: {"a":"y"} -
 "a=\"q${ab:-z}r\"" 0: {"a":"qzr"} -
 "a=${X}" 0: {"a":"ex"} -

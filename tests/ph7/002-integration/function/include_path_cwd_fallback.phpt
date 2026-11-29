@@ -20,6 +20,7 @@ include 'here.inc';
 var_dump(@file_get_contents('missing.txt', true));
 unlink("$d/work/here.txt");
 unlink("$d/work/here.inc");
+chdir(__DIR__);   // Windows will not remove the working directory
 rmdir("$d/work");
 rmdir("$d/lib");
 rmdir($d);

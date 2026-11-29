@@ -35,7 +35,7 @@ file_put_contents("$dir/t.php", $code);
 $out = [];
 exec(escapeshellarg(PHP_BINARY) . ' -n -d display_errors=1 -d log_errors=0 -d error_reporting=-1 '
     . escapeshellarg("$dir/t.php") . ' 2>&1', $out, $rc);
-echo str_replace(["$dir/t.php", "$dir" . DIRECTORY_SEPARATOR . 't.php'], 't.php', trim(implode("\n", $out))), "\n";
+echo str_replace(["$dir/t.php", strtr("$dir/t.php", '/', DIRECTORY_SEPARATOR)], 't.php', trim(implode("\n", $out))), "\n";
 unlink("$dir/t.php");
 rmdir($dir);
 ?>

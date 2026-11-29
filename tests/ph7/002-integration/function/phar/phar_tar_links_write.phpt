@@ -59,7 +59,7 @@ $p = new PharData("$d/long.tar");
 try {
     $p->compress(Phar::GZ);
 } catch (BadMethodCallException $e) {
-    echo str_replace($d, 'D', $e->getMessage()), "\n";
+    echo str_replace([$d, strtr($d, '/', '\\'), strtr($d, '\\', '/')], 'D', $e->getMessage()), "\n";
 }
 unset($p);
 foreach (glob("$d/*") as $f) unlink($f);

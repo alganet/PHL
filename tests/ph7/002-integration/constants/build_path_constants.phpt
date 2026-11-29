@@ -22,7 +22,7 @@ var_dump(defined('PHP_MANDIR') === (PHP_OS_FAMILY !== 'Windows'));
 if (PHP_OS_FAMILY === 'Windows') {
     $names = array_values(array_diff($names, ['PHP_MANDIR']));
 }
-foreach ($names as $n) {
+foreach (array_diff($names, ['PHP_MANDIR']) as $n) {   // (its line above says it all)
     echo $n, ': ', defined($n) ? gettype(constant($n)) : 'undefined', "\n";
 }
 $core = array_keys(get_defined_constants(true)['Core']);
@@ -44,7 +44,6 @@ PHP_EXTENSION_DIR: string
 PHP_PREFIX: string
 PHP_BINDIR: string
 PHP_SBINDIR: string
-PHP_MANDIR: string
 PHP_LIBDIR: string
 PHP_DATADIR: string
 PHP_SYSCONFDIR: string

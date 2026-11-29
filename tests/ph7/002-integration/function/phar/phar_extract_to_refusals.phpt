@@ -16,13 +16,13 @@ $d = __DIR__ . '/phar_extract_to_refusals.d';
 @mkdir($d);
 function t($l, $f) {
     try { var_dump($f()); }
-    catch (Throwable $e) { echo "$l: ", get_class($e), ': ', str_replace(__DIR__, 'D', $e->getMessage()), "\n"; }
+    catch (Throwable $e) { echo "$l: ", get_class($e), ': ', str_replace([__DIR__, strtr(__DIR__, '/', '\\'), strtr(__DIR__, '\\', '/')], 'D', $e->getMessage()), "\n"; }
 }
 function ls($dir) {
     $o = [];
     $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::SELF_FIRST);
     foreach ($it as $f) {
-        $o[] = substr($f->getPathname(), strlen($dir)) . ($f->isDir() ? '/' : '=' . file_get_contents($f));
+        $o[] = strtr(substr($f->getPathname(), strlen($dir)), '\\', '/') . ($f->isDir() ? '/' : '=' . file_get_contents($f));
     }
     sort($o);
     echo implode(' ', $o), "\n";

@@ -10,7 +10,9 @@ if (!class_exists('DOMDocument')) {
 }
 --FILE--
 <?php
-$inc_path = sys_get_temp_dir() . "/phl-xinclude-sever-" . getmypid() . ".xml";
+// relative to the working directory (the document has no base): an absolute
+// Windows path is no URI an href can carry
+$inc_path = "phl-xinclude-sever-" . getmypid() . ".xml";
 file_put_contents($inc_path, '<inc><q>included</q></inc>');
 $doc = new DOMDocument();
 $doc->loadXML('<root xmlns:xi="http://www.w3.org/2001/XInclude"><a><xi:include href="nonexistent"><xi:fallback><f x="1">fb<g/></f></xi:fallback></xi:include></a><b><xi:include href="' . $inc_path . '"/></b><c>keep</c></root>');

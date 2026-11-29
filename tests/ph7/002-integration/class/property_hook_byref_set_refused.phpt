@@ -29,7 +29,7 @@ foreach ($cases as $name => $code) {
     file_put_contents("$dir/t.php", "<?php\n$code\n");
     $out = [];
     exec(escapeshellarg(PHP_BINARY) . " -n -d display_errors=1 -d log_errors=0 -d error_reporting=-1 " . escapeshellarg("$dir/t.php") . " 2>&1", $out, $rc);
-    $text = str_replace("$dir/t.php", "t.php", implode("\n", $out));
+    $text = str_replace(["$dir/t.php", strtr("$dir/t.php", "/", DIRECTORY_SEPARATOR)], "t.php", implode("\n", $out));
     echo "-- $name (exit $rc)\n", trim($text), "\n";
 }
 unlink("$dir/t.php");

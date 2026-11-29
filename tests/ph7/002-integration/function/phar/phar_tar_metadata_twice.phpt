@@ -32,7 +32,7 @@ function open($label, $tar) {
         echo "$label: opened, metadata ", var_export($p->getMetadata(), true), ", a.txt ",
             var_export(isset($p['a.txt']) ? $p['a.txt']->getMetadata() : null, true), "\n";
     } catch (Exception $e) {
-        echo "$label: ", get_class($e), ': ', str_replace($d, 'D', $e->getMessage()), "\n";
+        echo "$label: ", get_class($e), ': ', str_replace([$d, strtr($d, '/', '\\'), strtr($d, '\\', '/')], 'D', $e->getMessage()), "\n";
     }
 }
 $end = str_repeat("\0", 1024);

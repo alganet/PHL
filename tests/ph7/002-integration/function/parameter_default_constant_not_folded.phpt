@@ -12,7 +12,7 @@ $cases = [
     'echo "compiled\n"; function f($a = [...1]) {}',
     'echo "compiled\n"; const C = [...PHP_EOL];',
     'echo "compiled\n"; class A { const C = [...PHP_EOL]; }',
-    'function f($a = PHP_EOL . "x") { return $a; } var_dump(f()); var_dump((new ReflectionParameter("f", 0))->getDefaultValueConstantName());',
+    'function f($a = PHP_EOL . "x") { return $a; } var_dump(f() === PHP_EOL . "x"); var_dump((new ReflectionParameter("f", 0))->getDefaultValueConstantName());',
 ];
 $dir = sys_get_temp_dir() . '/phl-nosubst-' . getmypid();
 @mkdir($dir);
@@ -33,4 +33,4 @@ echo "compiled\n"; function f($a = [...true]) {} => [Fatal error: Only arrays an
 echo "compiled\n"; function f($a = [...1]) {} => [Fatal error: Only arrays and Traversables can be unpacked, int given @2|Stack trace:|#0 {main}] 255
 echo "compiled\n"; const C = [...PHP_EOL]; => [Fatal error: Only arrays and Traversables can be unpacked, string given @2|Stack trace:|#0 {main}] 255
 echo "compiled\n"; class A { const C = [...PHP_EOL]; } => [Fatal error: Only arrays and Traversables can be unpacked, string given @2|Stack trace:|#0 {main}] 255
-function f($a = PHP_EOL . "x") { return $a; } var_dump(f()); var_dump((new ReflectionParameter("f", 0))->getDefaultValueConstantName()); => [string(2) "|x"|NULL] 0
+function f($a = PHP_EOL . "x") { return $a; } var_dump(f() === PHP_EOL . "x"); var_dump((new ReflectionParameter("f", 0))->getDefaultValueConstantName()); => [bool(true)|NULL] 0

@@ -31,7 +31,7 @@ foreach ($cases as $src) {
     file_put_contents("$dir/t.php", "<?php\n$pre\n$src\n");
     $out = [];
     exec(escapeshellarg(PHP_BINARY) . ' -n -d display_errors=1 -d log_errors=0 -d zend.exception_ignore_args=1 ' . escapeshellarg("$dir/t.php") . ' 2>&1', $out, $rc);
-    $out = array_values(array_filter(array_map(fn($l) => preg_replace(['/ in \S+ on line (\d+)/', '/ in \S+:(\d+)$/', '/^#\d+ \S+\((\d+)\)/'], [' @$1', ' @$1', '#@$1'], str_replace("$dir/", '', $l)), $out), fn($l) => $l !== ''));
+    $out = array_values(array_filter(array_map(fn($l) => preg_replace(['/ in \S+ on line (\d+)/', '/ in \S+:(\d+)$/', '/^#\d+ \S+\((\d+)\)/'], [' @$1', ' @$1', '#@$1'], str_replace(["$dir/", strtr("$dir/", '/', DIRECTORY_SEPARATOR)], '', $l)), $out), fn($l) => $l !== ''));
     echo $src, " => [", implode("|", $out), "] ", $rc, "\n";
 }
 unlink("$dir/t.php");

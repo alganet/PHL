@@ -22,16 +22,16 @@ class W {
     function stream_stat() { return []; }
 }
 stream_wrapper_register("w1", "W");
-$missing = sys_get_temp_dir() . "/phl_no_such_dir_" . getmypid() . "/x";
+$missing = "phl_no_such_dir_" . getmypid() . "/x";   // relative: no OS's temp dir in the expectation
 var_dump(fopen("w1://$missing", "r"));
 var_dump(file_get_contents("w1://data:text/plain;bad,x"));
 var_dump(file_get_contents("w1://data:,ok"));
 ?>
 --EXPECTF--
 
-Warning: fopen(/tmp/phl_no_such_dir_%d/x): Failed to open stream: No such file or directory in %s on line %d
+Warning: fopen(phl_no_such_dir_%d/x): Failed to open stream: No such file or directory in %s on line %d
 
-Warning: fopen(w1:///tmp/phl_no_such_dir_%d/x): Failed to open stream: "W::stream_open" call failed in %s on line %d
+Warning: fopen(w1://phl_no_such_dir_%d/x): Failed to open stream: "W::stream_open" call failed in %s on line %d
 bool(false)
 
 Warning: fopen(data:text/plain;bad,x): Failed to open stream: rfc2397: illegal parameter in %s on line %d

@@ -27,7 +27,8 @@ foreach (['(C)::A', '(Undefined)::A', '(PHP_EOL)::A', '(K)::class', '("C")::A'] 
     try {
         eval("namespace N; return $code;");
     } catch (\Error $e) {
-        echo $code, ': ', get_class($e), ': ', json_encode($e->getMessage()), "\n";
+        // (PHP_EOL is "\r\n" on Windows)
+        echo $code, ': ', get_class($e), ': ', json_encode(str_replace("\r\n", "\n", $e->getMessage())), "\n";
     }
 }
 ?>

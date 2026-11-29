@@ -29,8 +29,11 @@ class NoCast { public $context; function stream_open($p, $m, $o, &$op) { return 
 stream_wrapper_register('cc', 'C');
 stream_wrapper_register('nc', 'NoCast');
 function pair() {
-  $p = @stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, 0);
-  return $p ?: stream_socket_pair(STREAM_PF_INET, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+  // Windows pairs AF_INET only (php's socketpair emulation); asking it for a
+  // unix pair warns, and the handler above prints even a silenced warning
+  return DIRECTORY_SEPARATOR === '\\'
+    ? stream_socket_pair(STREAM_PF_INET, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP)
+    : stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, 0);
 }
 [$a, $b] = pair();
 [$c, $d] = pair();

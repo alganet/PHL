@@ -25,7 +25,7 @@ foreach ($cases as $name => $code) {
     exec(escapeshellarg(PHP_BINARY) . ' -n -d display_errors=stderr -d log_errors=0'
         . ' -d zend.exception_ignore_args=0 -d zend.exception_string_param_max_len=15 '
         . escapeshellarg("$dir/t.php") . ' 2>&1', $out, $rc);
-    $text = str_replace(["$dir/t.php", "$dir" . DIRECTORY_SEPARATOR . 't.php'], 't.php', implode("\n", $out));
+    $text = str_replace(["$dir/t.php", strtr("$dir/t.php", '/', DIRECTORY_SEPARATOR)], 't.php', implode("\n", $out));
     echo "-- $name (exit $rc)\n", trim($text), "\n";
 }
 unlink("$dir/t.php");

@@ -35,7 +35,7 @@ function open($label, $bytes) {
         }
         echo "$label: ", count($p), ' [', implode(' ', $names), "]\n";
     } catch (Exception $e) {
-        echo "$label: ", get_class($e), ': ', str_replace($d, 'D', $e->getMessage()), "\n";
+        echo "$label: ", get_class($e), ': ', str_replace([$d, strtr($d, '/', '\\'), strtr($d, '\\', '/')], 'D', $e->getMessage()), "\n";
     }
 }
 $a = local('a.txt', 'A');

@@ -20,7 +20,7 @@ $d = sys_get_temp_dir() . '/phlt-phar-split-' . getmypid();
 @mkdir($d);
 @mkdir("$d/inside");
 @mkdir("$d/out.dir");
-$show = fn($s) => str_replace($d, 'D', $s);
+$show = fn($s) => str_replace([$d, strtr($d, '/', '\\'), strtr($d, '\\', '/')], 'D', $s);
 // a plain name with more path after the archive is that archive, walked from there
 $p = new Phar("$d/a.phar"); $p["sub/f.txt"] = "x"; unset($p);
 foreach (["$d/a.phar/sub", "$d/a.phar/nope"] as $n) {

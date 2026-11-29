@@ -6,7 +6,8 @@ A userland wrapper's path operations succeed only on a boolean true
 --FILE--
 <?php
 /* unlink(), rename(), mkdir(), rmdir() and stream_metadata() (touch, chmod,
- * chown, chgrp and their l- forms) take a BOOL answer from a userland wrapper
+ * chown, chgrp; their l- forms are stream_wrapper_path_op_answers_lchown.phpt,
+ * since Windows has none) take a BOOL answer from a userland wrapper
  * and nothing else: true succeeds, and 1, "yes" or null is a failure, silently.
  * Each builds an instance of its own, destroyed once the call returns. */
 set_error_handler(function ($n, $s) { echo "  ERR[$n] $s\n"; return true; });
@@ -22,7 +23,7 @@ stream_wrapper_register('ww', 'W'); stream_wrapper_register('w2', 'W'); stream_w
 $ops = [
  'touch' => fn() => touch('ww://a'), 'touch t' => fn() => touch('ww://a', 100), 'touch t a' => fn() => touch('ww://a', 100, 200),
  'chmod' => fn() => chmod('ww://a', 0644), 'chown name' => fn() => chown('ww://a', 'root'), 'chown id' => fn() => chown('ww://a', 0),
- 'chgrp name' => fn() => chgrp('ww://a', 'root'), 'chgrp id' => fn() => chgrp('ww://a', 5), 'lchown' => fn() => lchown('ww://a', 1), 'lchgrp' => fn() => lchgrp('ww://a', 'g'),
+ 'chgrp name' => fn() => chgrp('ww://a', 'root'), 'chgrp id' => fn() => chgrp('ww://a', 5),
  'mkdir' => fn() => mkdir('ww://d'), 'mkdir r' => fn() => mkdir('ww://d', 0700, true), 'mkdir ctx' => fn() => mkdir('ww://d', 0777, false, stream_context_create()),
  'rmdir' => fn() => rmdir('ww://d'), 'rename' => fn() => rename('ww://a', 'ww://b'), 'rename across' => fn() => rename('ww://a', 'w2://b'),
  'rename to plain' => fn() => rename('ww://a', '/tmp/x'), 'unlink' => fn() => unlink('ww://a'),
@@ -39,8 +40,6 @@ chown name: [metadata ["ww:\/\/a",2,"root"]][destruct]bool(true)
 chown id: [metadata ["ww:\/\/a",3,0]][destruct]bool(true)
 chgrp name: [metadata ["ww:\/\/a",4,"root"]][destruct]bool(true)
 chgrp id: [metadata ["ww:\/\/a",5,5]][destruct]bool(true)
-lchown: [metadata ["ww:\/\/a",3,1]][destruct]bool(true)
-lchgrp: [metadata ["ww:\/\/a",4,"g"]][destruct]bool(true)
 mkdir: [mkdir ["ww:\/\/d",511,8]][destruct]bool(true)
 mkdir r: [mkdir ["ww:\/\/d",448,9]][destruct]bool(true)
 mkdir ctx: [mkdir ["ww:\/\/d",511,8]][destruct]bool(true)
@@ -60,8 +59,6 @@ chown name: [metadata ["ww:\/\/a",2,"root"]][destruct]bool(false)
 chown id: [metadata ["ww:\/\/a",3,0]][destruct]bool(false)
 chgrp name: [metadata ["ww:\/\/a",4,"root"]][destruct]bool(false)
 chgrp id: [metadata ["ww:\/\/a",5,5]][destruct]bool(false)
-lchown: [metadata ["ww:\/\/a",3,1]][destruct]bool(false)
-lchgrp: [metadata ["ww:\/\/a",4,"g"]][destruct]bool(false)
 mkdir: [mkdir ["ww:\/\/d",511,8]][destruct]bool(false)
 mkdir r: [mkdir ["ww:\/\/d",448,9]][destruct]bool(false)
 mkdir ctx: [mkdir ["ww:\/\/d",511,8]][destruct]bool(false)
@@ -81,8 +78,6 @@ chown name: [metadata ["ww:\/\/a",2,"root"]][destruct]bool(false)
 chown id: [metadata ["ww:\/\/a",3,0]][destruct]bool(false)
 chgrp name: [metadata ["ww:\/\/a",4,"root"]][destruct]bool(false)
 chgrp id: [metadata ["ww:\/\/a",5,5]][destruct]bool(false)
-lchown: [metadata ["ww:\/\/a",3,1]][destruct]bool(false)
-lchgrp: [metadata ["ww:\/\/a",4,"g"]][destruct]bool(false)
 mkdir: [mkdir ["ww:\/\/d",511,8]][destruct]bool(false)
 mkdir r: [mkdir ["ww:\/\/d",448,9]][destruct]bool(false)
 mkdir ctx: [mkdir ["ww:\/\/d",511,8]][destruct]bool(false)
@@ -102,8 +97,6 @@ chown name: [metadata ["ww:\/\/a",2,"root"]][destruct]bool(false)
 chown id: [metadata ["ww:\/\/a",3,0]][destruct]bool(false)
 chgrp name: [metadata ["ww:\/\/a",4,"root"]][destruct]bool(false)
 chgrp id: [metadata ["ww:\/\/a",5,5]][destruct]bool(false)
-lchown: [metadata ["ww:\/\/a",3,1]][destruct]bool(false)
-lchgrp: [metadata ["ww:\/\/a",4,"g"]][destruct]bool(false)
 mkdir: [mkdir ["ww:\/\/d",511,8]][destruct]bool(false)
 mkdir r: [mkdir ["ww:\/\/d",448,9]][destruct]bool(false)
 mkdir ctx: [mkdir ["ww:\/\/d",511,8]][destruct]bool(false)
@@ -123,8 +116,6 @@ chown name: [metadata ["ww:\/\/a",2,"root"]][destruct]bool(false)
 chown id: [metadata ["ww:\/\/a",3,0]][destruct]bool(false)
 chgrp name: [metadata ["ww:\/\/a",4,"root"]][destruct]bool(false)
 chgrp id: [metadata ["ww:\/\/a",5,5]][destruct]bool(false)
-lchown: [metadata ["ww:\/\/a",3,1]][destruct]bool(false)
-lchgrp: [metadata ["ww:\/\/a",4,"g"]][destruct]bool(false)
 mkdir: [mkdir ["ww:\/\/d",511,8]][destruct]bool(false)
 mkdir r: [mkdir ["ww:\/\/d",448,9]][destruct]bool(false)
 mkdir ctx: [mkdir ["ww:\/\/d",511,8]][destruct]bool(false)

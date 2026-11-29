@@ -13,7 +13,8 @@ class Q {
     public $c = K::C;
     public static $s = [K::C, NOPE2];
 }
-echo new \ReflectionProperty(Q::class, 'a'), new \ReflectionProperty(Q::class, 'b'), new \ReflectionProperty(Q::class, 'c'), new \ReflectionProperty(Q::class, 's');
+// PHP_EOL is "\r\n" on Windows; the export spells it escaped, so fold that one
+echo new \ReflectionProperty(Q::class, 'a'), str_replace("'\\r\\n'", "'\\n'", (string) new \ReflectionProperty(Q::class, 'b')), new \ReflectionProperty(Q::class, 'c'), new \ReflectionProperty(Q::class, 's');
 --EXPECT--
 Property [ public $a = N\PHP_EOL ]
 Property [ public $b = '\n' ]
