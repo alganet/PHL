@@ -6,7 +6,7 @@ glob() follows php 8.5's own matcher: `!` negates a bracket and `^` does not, PO
 --DESCRIPTION--
 php 8.5 stopped asking the C library for glob(3); its main/php_glob.c, the
 OpenBSD glob, decides what matches on every platform. In it, a bracket negates
-with `!` only (`[^a]` is the set of `^` and `a`), `[[:upper:]]` and its
+with `!` and, since php 8.5.13, a leading `^` too, `[[:upper:]]` and its
 siblings are known, and an unknown class matches nothing. Braces expand left
 to right with each alternative sorted on its own, a leading dot must be matched
 literally, and none of it opens a stream, so no resource number is used. PHL's
@@ -45,7 +45,7 @@ rmdir("$base/d2");
 rmdir($base);
 ?>
 --EXPECT--
-[^a]*.txt     0     ["a.txt"]
+[^a]*.txt     0     ["B.txt"]
 [!a]*.txt     0     ["B.txt"]
 [[:upper:]]*  0     ["B.txt","Z9"]
 [[:digit:]]*  0     []

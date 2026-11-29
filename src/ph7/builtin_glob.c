@@ -456,6 +456,11 @@ static int GlobStage0(const GChar *zPattern,phl_glob *pGlob)
 		switch( c ){
 		case G_LBRACKET:
 			c = *zNext;
+			/* php 8.5.13 (#24422), not OpenBSD's: like fnmatch(), a leading
+			 * '^' negates the bracket expression as '!' does */
+			if( c == '^' ){
+				c = G_NOT;
+			}
 			if( c == G_NOT ){
 				++zNext;
 			}
