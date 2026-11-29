@@ -43,7 +43,5 @@ echo $out, "\nexit: ", var_export($code, true), "\n";
 <b>Warning</b>:  Cannot open "/nonexistent/phl_browscap.ini" for reading in <b>Unknown</b> on line <b>0</b><br />
 <br />
 <b>Fatal error</b>:  Unable to start standard module in <b>Unknown</b> on line <b>0</b><br />
-Stack trace:
-#0 {main}
 
 exit: 254

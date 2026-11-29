@@ -16,5 +16,3 @@ var_dump(get_browser('Mozilla/5.0'));
 --EXPECT--
 PHP Warning:  Cannot open "tests/ph7/002-integration/function/no_such_browscap_file.ini" for reading in Unknown on line 0
 PHP Fatal error:  Unable to start standard module in Unknown on line 0
-Stack trace:
-#0 {main}

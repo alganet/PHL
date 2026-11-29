@@ -405,8 +405,8 @@ PH7_PRIVATE void PH7_VmIniStartupWarning(ph7_vm *pVm,const char *zMsg)
 {
 	IniStartupQueue(pVm,'W',zMsg);
 }
-/* ...and a module that refuses to start: its E_CORE_ERROR (with php's trace), and
- * the script then never runs */
+/* ...and a module that refuses to start: its E_CORE_ERROR, and the script then
+ * never runs */
 PH7_PRIVATE void PH7_VmIniStartupAbort(ph7_vm *pVm,const char *zMsg)
 {
 	IniStartupQueue(pVm,'F',zMsg);
@@ -1768,8 +1768,10 @@ PH7_PRIVATE void PH7_VmIniStartupReport(ph7_vm *pVm)
 				continue;
 			}
 			if( cKind == 'F' || cKind == 'f' ){
-				/* 'f': an E_ERROR from an update handler, which php prints with no trace */
-				pVm->bFatalNoTrace = (cKind == 'f');
+				/* No trace for either kind: php 8.5.13 takes the fatal error's
+				 * backtrace only while the executor is active, and at startup it
+				 * is not ('f', an update handler's E_ERROR, never had one) */
+				pVm->bFatalNoTrace = 1;
 				PH7_VmFatalError(pVm,"%s",zMsg);
 				pVm->bFatalNoTrace = 0;
 				/* php's error handler sets EG(exit_status) to 255 for an error of

@@ -42,16 +42,12 @@ string(5) "files"
 NULL
 -- session.save_handler=user
 Fatal error: PHP Startup: Session save handler "user" cannot be set by ini_set() in Unknown on line 0
-Stack trace:
-#0 {main}
 body
 string(9) "PHPSESSID"
 string(5) "files"
 NULL
 -- session.save_handler=USER
 Fatal error: PHP Startup: Session save handler "user" cannot be set by ini_set() in Unknown on line 0
-Stack trace:
-#0 {main}
 body
 string(9) "PHPSESSID"
 string(5) "files"
