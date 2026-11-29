@@ -517,9 +517,10 @@ static int DomNodeIsHtmlNs(xmlNodePtr pNode);
  * A template that has NO fragment -- one a program built, or one an XML parse
  * produced in the xhtml namespace -- writes nothing at either writer even when
  * it has children, and that is measured, not assumed: php reads the fragment
- * and writes what it finds, which is nothing. `innerHTML` is the one door that
- * falls back to the child list, and minting a fragment is what `innerHTML =`
- * does, so neither writer may mint one on the way past.
+ * and writes what it finds, which is nothing. `innerHTML` in an XML document
+ * is the one door that reads the child list instead -- it never reads the
+ * content, not even one `innerHTML =` wrote -- and minting a fragment is what
+ * `innerHTML =` does, so neither writer may mint one on the way past.
  */
 static int DomIsTemplate(xmlNodePtr pNode)
 {
@@ -12017,11 +12018,14 @@ static int DomHtmlMixinRead(ph7_context *pCtx,int bInner)
 		return 1;
 	}
 	pNode = (xmlNodePtr)pNd->pNode;
-	/* A template reads its CONTENT, and falls back to its children when it has
-	 * no fragment -- the one door of the three that does, which is why neither
-	 * writer may mint one on the way past. */
-	pFrag = DomTemplateContent(pNode);
-	pKids = pFrag ? pFrag->children : pNode->children;
+	/* Which list an inner read writes is the document's call. php's HTML5
+	 * serializer writes a template's CONTENT; its XML door serializes the
+	 * element's own CHILDREN and never asks for the content -- so in an XML
+	 * document `innerHTML =` on a template (which writes the content) reads
+	 * back "", while what an XML parse left among its children reads back as
+	 * written. Neither writer may mint a fragment on the way past. */
+	pFrag = bHtml ? DomTemplateContent(pNode) : 0;
+	pKids = pNode->children;
 	for( pPart = bHtml ? 0 : (bInner ? pKids : pNode) ; pPart ; pPart = pPart->next ){
 		if( !DomWellFormedSubtree(pPart) ){
 			/* Through the property channel: a read runs on the member opcode's
