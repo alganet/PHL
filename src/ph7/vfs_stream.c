@@ -10530,6 +10530,7 @@ PH7_PRIVATE int PH7_builtin_stream_wrapper_restore(ph7_context *pCtx,int nArg,ph
 #define SOCK_ADDR_TRANSPORT 1 /* named a transport this build has not got */
 #define SOCK_ADDR_PARSE     2 /* no port separator at all */
 #define SOCK_ADDR_IPV6      3 /* opened `[` and did not close it with `]:` */
+#define SOCK_ADDR_PORT      4 /* a port outside 0..65535 (php 8.5.13) */
 /*
  * php's port half is `atoi()` of whatever follows the FIRST colon, and the
  * colon is looked for in every position but the LAST — which is the whole
@@ -10555,6 +10556,34 @@ static int SockParsePort(const char *z,int n)
 		}
 	}
 	return iSign * iVal;
+}
+/*
+ * php 8.5.13's parse_port() (GH-24616): the same number read with strtol()
+ * instead of atoi(), and refused unless it fits in 16 bits -- so 65536 and -1
+ * are now errors, where they used to wrap. No digits is still a port of 0.
+ * Answers the port, or -1 when it is out of range.
+ */
+static int SockParsePortChecked(const char *z,int n)
+{
+	int i = 0,bNeg = 0;
+	ph7_int64 iVal = 0;
+	while( i < n && (z[i] == ' ' || z[i] == '\t' || z[i] == '\n' || z[i] == '\r'
+	              || z[i] == '\v' || z[i] == '\f') ){
+		i++;
+	}
+	if( i < n && (z[i] == '+' || z[i] == '-') ){
+		bNeg = z[i] == '-';
+		i++;
+	}
+	for( ; i < n && z[i] >= '0' && z[i] <= '9' ; i++ ){
+		if( iVal <= 65535 ){
+			iVal = iVal * 10 + (z[i] - '0');
+		}
+	}
+	if( (bNeg && iVal > 0) || iVal > 65535 ){
+		return -1;
+	}
+	return (int)iVal;
 }
 static int SockParseAddress(const char *zAddr,int nAddr,char *zHost,int nHostBuf,int *pPort,
 	const char **pzTransport,int *pnTransport,const char **pzRest,int *pnRest,int *pbDgram,
@@ -10615,7 +10644,11 @@ static int SockParseAddress(const char *zAddr,int nAddr,char *zHost,int nHostBuf
 		if( i + 1 >= nRest || zRest[i] != ']' || zRest[i+1] != ':' ){
 			return SOCK_ADDR_IPV6;
 		}
-		*pPort = SockParsePort(&zRest[i+2],nRest - i - 2);
+		*pPort = SockParsePortChecked(&zRest[i+2],nRest - i - 2);
+		if( *pPort < 0 ){
+			*pPort = 0;
+			return SOCK_ADDR_PORT;
+		}
 		nHost = i - 1;
 		if( nHost >= nHostBuf ){
 			nHost = nHostBuf - 1;
@@ -10628,13 +10661,17 @@ static int SockParseAddress(const char *zAddr,int nAddr,char *zHost,int nHostBuf
 	}
 	for( i = 0 ; i + 1 < nRest ; i++ ){
 		if( zRest[i] == ':' ){
-			*pPort = SockParsePort(&zRest[i+1],nRest - i - 1);
+			*pPort = SockParsePortChecked(&zRest[i+1],nRest - i - 1);
 			nHost = i;
 			break;
 		}
 	}
 	if( nHost < 0 ){
 		return SOCK_ADDR_PARSE;
+	}
+	if( *pPort < 0 ){
+		*pPort = 0;
+		return SOCK_ADDR_PORT;
 	}
 	if( nHost >= nHostBuf ){
 		nHost = nHostBuf - 1;
@@ -10768,6 +10805,8 @@ PH7_PRIVATE int PH7_builtin_fsockopen(ph7_context *pCtx,int nArg,ph7_value **apA
 				nTransport,zTransport);
 		}else if( rc == SOCK_ADDR_IPV6 ){
 			SyBufferFormat(zMsg,sizeof(zMsg),"Failed to parse IPv6 address \"%.*s\"",nRest,zRest);
+		}else if( rc == SOCK_ADDR_PORT ){
+			SyBufferFormat(zMsg,sizeof(zMsg),"Failed to parse port of address \"%.*s\"",nRest,zRest);
 		}else{
 			SyBufferFormat(zMsg,sizeof(zMsg),"Failed to parse address \"%.*s\"",nRest,zRest);
 		}
@@ -11025,6 +11064,8 @@ PH7_PRIVATE int PH7_builtin_stream_socket_server(ph7_context *pCtx,int nArg,ph7_
 				nTransport,zTransport);
 		}else if( rc == SOCK_ADDR_IPV6 ){
 			SyBufferFormat(zMsg,sizeof(zMsg),"Failed to parse IPv6 address \"%.*s\"",nRest,zRest);
+		}else if( rc == SOCK_ADDR_PORT ){
+			SyBufferFormat(zMsg,sizeof(zMsg),"Failed to parse port of address \"%.*s\"",nRest,zRest);
 		}else{
 			SyBufferFormat(zMsg,sizeof(zMsg),"Failed to parse address \"%.*s\"",nRest,zRest);
 		}
@@ -11401,18 +11442,21 @@ static int SockSendToAddress(const char *zAddr,int nAddr,char *zHost,int nHostBu
 		if( i + 1 >= nAddr || zAddr[i] != ']' || zAddr[i+1] != ':' ){
 			return 0;
 		}
-		*pPort = SockParsePort(&zAddr[i+2],nAddr - i - 2);
+		*pPort = SockParsePortChecked(&zAddr[i+2],nAddr - i - 2);
+		if( *pPort < 0 ){
+			return 0;   /* php 8.5.13: out of 16 bits is no address */
+		}
 		nHost = i - 1;
 		iStart = 1;
 	}else{
 		for( i = 0 ; i < nAddr ; i++ ){
 			if( zAddr[i] == ':' ){
-				*pPort = SockParsePort(&zAddr[i+1],nAddr - i - 1);
+				*pPort = SockParsePortChecked(&zAddr[i+1],nAddr - i - 1);
 				nHost = i;
 				break;
 			}
 		}
-		if( nHost < 0 ){
+		if( nHost < 0 || *pPort < 0 ){
 			return 0;
 		}
 	}

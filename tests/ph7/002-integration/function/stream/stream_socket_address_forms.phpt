@@ -16,11 +16,10 @@ $ssa = stream_socket_server('tcp://127.0.0.1:abc', $ssa_e, $ssa_es);
 var_dump(is_resource($ssa), (bool)preg_match('/^127\.0\.0\.1:[1-9]\d*$/', stream_socket_get_name($ssa, false)));
 fclose($ssa);
 
-/* And the number is taken at SIXTEEN bits, so a port past the range wraps
- * rather than being refused — 65536 is 0, which is "pick one". */
-$ssa = stream_socket_server('tcp://127.0.0.1:65536', $ssa_e, $ssa_es);
-var_dump(is_resource($ssa), (bool)preg_match('/^127\.0\.0\.1:[1-9]\d*$/', stream_socket_get_name($ssa, false)));
-fclose($ssa);
+/* A port past sixteen bits is refused (php 8.5.13, GH-24616); before, it
+ * wrapped, and 65536 was 0 -- "pick one". */
+$ssa = @stream_socket_server('tcp://127.0.0.1:65536', $ssa_e, $ssa_es);
+var_dump($ssa, $ssa_es);
 
 /* An address naming no HOST is a name the resolver is asked about and refuses;
  * it is NOT a wildcard bind, which would put a listener on every interface of
@@ -64,8 +63,8 @@ fclose($ssa);
 string(36) "Failed to parse address "127.0.0.1:""
 bool(true)
 bool(true)
-bool(true)
-bool(true)
+bool(false)
+string(49) "Failed to parse port of address "127.0.0.1:65536""
 bool(false)
 int(0)
 bool(true)
