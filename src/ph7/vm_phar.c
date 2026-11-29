@@ -229,13 +229,32 @@ PH7_PRIVATE void PH7_PharVmRelease(ph7_vm *pVm)
 {
 	PharVmSweep(&(*pVm));
 }
-/* The archive already open under this exact path, or 0. */
+/* The archive already open under this exact path, or 0. On Windows php
+ * unixifies both names before it compares them, so a `\` and a `/` are the same
+ * byte here: an archive opened as C:\d/z.tar is the one phar://C:/d/z.tar
+ * names, and the url walk that looks for it as written found nothing. */
+static int PharPathEqual(const char *zA,const char *zB,int n)
+{
+#if defined(__WINNT__) || defined(_WIN32)
+	int i;
+	for( i = 0 ; i < n ; ++i ){
+		char a = zA[i] == '\\' ? '/' : zA[i];
+		char b = zB[i] == '\\' ? '/' : zB[i];
+		if( a != b ){
+			return 0;
+		}
+	}
+	return 1;
+#else
+	return SyMemcmp(zA,zB,(sxu32)n) == 0;
+#endif
+}
 static phl_phar * PharFindByPath(ph7_vm *pVm,const char *zPath,int nPath)
 {
 	phl_phar *p;
 	for( p = (phl_phar *)pVm->pPhars ; p ; p = p->pNext ){
 		if( (int)SyBlobLength(&p->sPath) == nPath
-		 && SyMemcmp(SyBlobData(&p->sPath),zPath,(sxu32)nPath) == 0 ){
+		 && PharPathEqual((const char *)SyBlobData(&p->sPath),zPath,nPath) ){
 			return p;
 		}
 	}
