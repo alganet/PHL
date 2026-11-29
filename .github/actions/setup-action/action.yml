@@ -68,7 +68,7 @@ runs:
       uses: microsoft/setup-msbuild@v2
     - if: runner.os == 'Windows'
       shell: cmd
-      run: vcpkg install pcre2:x64-windows-static "libxml2[core]:x64-windows-static" sqlite3:x64-windows-static "curl[core,non-http,ssl]:x64-windows-static" zlib:x64-windows-static openssl:x64-windows-static
+      run: vcpkg install pcre2:x64-windows-static "libxml2[core]:x64-windows-static" sqlite3:x64-windows-static "curl[core,ssl]:x64-windows-static" zlib:x64-windows-static openssl:x64-windows-static
     - if: runner.os == 'Windows'
       uses: actions/cache@v4
       id: cache-opencppcoverage

@@ -76,12 +76,14 @@ if %errorlevel% neq 0 (
 
 :: libcurl backs ext/curl. The port's own `ssl` feature resolves to `sspi` on
 :: Windows -- Schannel, Windows' own TLS stack -- so no OpenSSL is vendored;
-:: there is no feature literally named "schannel". `non-http` is the port's
-:: other default and is what keeps the protocol list php reports from shrinking
-:: to http/https alone. Both are spelled out so a change of vcpkg defaults
-:: cannot silently retune this build.
-echo Installing curl[core,non-http,ssl]:x64-windows-static...
-"%VCPKG_DIR%\vcpkg.exe" install "curl[core,non-http,ssl]:x64-windows-static"
+:: there is no feature literally named "schannel". It is spelled out so a change
+:: of vcpkg defaults cannot silently retune this build. The port used to have a
+:: `non-http` feature that kept the protocol list php reports from shrinking to
+:: http/https alone; curl 8.23 (vcpkg, Oct 2026) dropped curl's HTTP_ONLY switch
+:: and the feature with it, so every protocol is built in and naming the old
+:: feature is an install error.
+echo Installing curl[core,ssl]:x64-windows-static...
+"%VCPKG_DIR%\vcpkg.exe" install "curl[core,ssl]:x64-windows-static"
 
 if %errorlevel% neq 0 (
     echo Failed to install curl.

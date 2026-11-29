@@ -39,7 +39,7 @@ SQLITE3_LIBS = "$(VCPKG_INSTALLED)\lib\sqlite3.lib"
 # /DLIBXML_STATIC is above -- without it every libcurl entry point is emitted as
 # an __imp_-prefixed dllimport reference that the static lib cannot satisfy).
 # The headers sit under include\curl\, already on the search path from
-# PCRE2_CFLAGS. The vcpkg port is curl[core,non-http,ssl], whose `ssl` feature
+# PCRE2_CFLAGS. The vcpkg port is curl[core,ssl], whose `ssl` feature
 # resolves to sspi on Windows -- Schannel, so no OpenSSL is vendored and the
 # extra imports are Windows system libs plus the port's own zlib.
 #
