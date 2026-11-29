@@ -91,12 +91,12 @@ true
 ["ScmPlain",null]
 true
 ["ScmProt",["KEPT"]]
-TypeError: PDO::setAttribute(): Argument #2 ($value) PDO::ATTR_STATEMENT_CLASS constructor_args must be of type ?array, array given
-["ScmPriv"]
+TypeError: PDO::setAttribute(): Argument #2 ($value) PDO::ATTR_STATEMENT_CLASS constructor_args must be of type ?array, int given
+["ScmProt",["KEPT"]]
 ValueError: PDO::setAttribute(): Argument #2 ($value) PDO::ATTR_STATEMENT_CLASS value must be an array with the format array(classname, constructor_args)
-["ScmPriv"]
+["ScmProt",["KEPT"]]
 TypeError: PDO::setAttribute(): Argument #2 ($value) PDO::ATTR_STATEMENT_CLASS value must be of type array, string given
-["ScmPriv"]
+["ScmProt",["KEPT"]]
 true
 ["PDOStatement"]
 ["PDOStatement",null]

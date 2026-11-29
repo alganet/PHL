@@ -823,10 +823,16 @@ static sxi32 PdoSetStatementClass(ph7_context *pCtx,phl_pdo *pConn,ph7_value *pV
 				"class cannot have a public constructor");
 		}
 	}
-	/* Remember it: every later query()/prepare() builds THIS class. The CLASS is
-	 * stored before the constructor arguments are judged, because php stores it
-	 * there too -- a bad `constructor_args` refuses with the new class already
-	 * standing and the old arguments already dropped (php acts, then throws). */
+	/* php 8.5.13 judges `constructor_args` BEFORE it touches the connection: a
+	 * refused one leaves the previous class and its arguments standing, and the
+	 * message names the type of the ARGUMENTS given, not of the whole value. */
+	pArgs = PdoArrayAtInt(pCtx->pVm,pVal,1);
+	if( pArgs != 0 && (pArgs->iFlags & MEMOBJ_HASHMAP) == 0 ){
+		return PH7_VmThrowException(pCtx,"TypeError",
+			"PDO::setAttribute(): Argument #2 ($value) PDO::ATTR_STATEMENT_CLASS "
+			"constructor_args must be of type ?array, %s given",VmArithValueName(pArgs));
+	}
+	/* Remember it: every later query()/prepare() builds THIS class. */
 	if( pConn->zStmtClass ){
 		SyMemBackendFree(&pCtx->pVm->sAllocator,pConn->zStmtClass);
 		pConn->zStmtClass = 0;
@@ -841,12 +847,6 @@ static sxi32 PdoSetStatementClass(ph7_context *pCtx,phl_pdo *pConn,ph7_value *pV
 		SyMemcpy(zName,pConn->zStmtClass,(sxu32)nName);
 		pConn->zStmtClass[nName] = 0;
 		pConn->nStmtClass = nName;
-	}
-	pArgs = PdoArrayAtInt(pCtx->pVm,pVal,1);
-	if( pArgs != 0 && (pArgs->iFlags & MEMOBJ_HASHMAP) == 0 ){
-		return PH7_VmThrowException(pCtx,"TypeError",
-			"PDO::setAttribute(): Argument #2 ($value) PDO::ATTR_STATEMENT_CLASS "
-			"constructor_args must be of type ?array, array given");
 	}
 	if( pArgs ){
 		pConn->pStmtArgs = ph7_new_array(pCtx->pVm);
