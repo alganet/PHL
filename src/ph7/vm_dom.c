@@ -546,8 +546,9 @@ static xmlNodePtr DomTemplateEnsure(phl_xmldoc *pShell,xmlNodePtr pNode)
 		return 0;
 	}
 	/* Parented on the template, so a namespace search from inside the content
-	 * still climbs out to the document, and unreachable from it: the element's
-	 * own child list never names the fragment. */
+	 * can climb out to the document (libxml 2.15's own searches stop at the
+	 * fragment: DomNsSearchUp), and unreachable from it: the element's own
+	 * child list never names the fragment. */
 	pFrag->parent = pNode;
 	sEnt.pTpl = (void *)pNode;
 	sEnt.pFrag = (void *)pFrag;
@@ -5862,6 +5863,51 @@ static void DomNsCopyModern(xmlNodePtr pSrc,xmlNodePtr pDst)
  * declaration the scope above already makes the same way goes, since it
  * would only be written twice; a spelt one is an attribute php keeps.
  */
+/*
+ * The scope of a node inside a template's CONTENT is its template's: the
+ * fragment is parented on the template for exactly that. libxml 2.9's searches
+ * climb through any ancestor, so they get there on their own; libxml 2.15's
+ * stop at the first ancestor that is not an element -- the fragment -- and an
+ * `innerHTML =` on a template in a default namespace then minted a declaration
+ * on every node it wrote, `<i xmlns="...">` inside `<template xmlns="...">`.
+ * So a miss climbs on past each fragment that has a parent and asks again
+ * from there. A binding found by URI that far up must also still be the one
+ * its prefix names from where the node stands: a declaration inside the
+ * content can rebind that prefix, and libxml checked that only below the
+ * fragment.
+ */
+static xmlNsPtr DomNsSearchUp(xmlDocPtr pDoc,xmlNodePtr pAt,const xmlChar *zPrefix)
+{
+	while( pAt ){
+		xmlNsPtr pNs = xmlSearchNs(pDoc,pAt,zPrefix);
+		if( pNs ){
+			return pNs;
+		}
+		while( pAt && pAt->type != XML_DOCUMENT_FRAG_NODE ){
+			pAt = pAt->parent;
+		}
+		pAt = pAt ? pAt->parent : 0;
+	}
+	return 0;
+}
+static xmlNsPtr DomNsSearchUpByHref(xmlDocPtr pDoc,xmlNodePtr pFrom,const xmlChar *zHref)
+{
+	xmlNodePtr pAt = pFrom;
+	while( pAt ){
+		xmlNsPtr pNs = xmlSearchNsByHref(pDoc,pAt,zHref);
+		if( pNs ){
+			if( pAt == pFrom || DomNsSearchUp(pDoc,pFrom,pNs->prefix) == pNs ){
+				return pNs;
+			}
+			return 0;
+		}
+		while( pAt && pAt->type != XML_DOCUMENT_FRAG_NODE ){
+			pAt = pAt->parent;
+		}
+		pAt = pAt ? pAt->parent : 0;
+	}
+	return 0;
+}
 static void DomNsOnInsertModern(xmlNodePtr pTop)
 {
 	xmlNodePtr pCur = pTop;
@@ -5873,7 +5919,7 @@ static void DomNsOnInsertModern(xmlNodePtr pTop)
 			while( pDef ){
 				xmlNsPtr pNext = pDef->next;
 				xmlNsPtr pAbove = (!DomNsIsSpelt(pDef) && pDef->href && pCur->parent)
-					? xmlSearchNs(pDoc,pCur->parent,pDef->prefix) : 0;
+					? DomNsSearchUp(pDoc,pCur->parent,pDef->prefix) : 0;
 				if( pAbove && pAbove->href && xmlStrEqual(pAbove->href,pDef->href) ){
 					if( pPrev ){
 						pPrev->next = pNext;
@@ -5887,11 +5933,11 @@ static void DomNsOnInsertModern(xmlNodePtr pTop)
 				pDef = pNext;
 			}
 			if( pCur->ns && pCur->ns->href && !DomNsIsParked(pDoc,pCur->ns) ){
-				xmlNsPtr pIn = xmlSearchNs(pDoc,pCur,pCur->ns->prefix);
+				xmlNsPtr pIn = DomNsSearchUp(pDoc,pCur,pCur->ns->prefix);
 				xmlNsPtr pBy;
 				if( pIn && pIn->href && xmlStrEqual(pIn->href,pCur->ns->href) ){
 					pCur->ns = pIn;
-				}else if( (pBy = xmlSearchNsByHref(pDoc,pCur,pCur->ns->href)) != 0
+				}else if( (pBy = DomNsSearchUpByHref(pDoc,pCur,pCur->ns->href)) != 0
 				       && pBy->prefix != 0 ){
 					/* Its own prefix is bound to nothing here, or to another
 					 * URI, but a PREFIXED binding of its URI is in scope: php's
@@ -5911,7 +5957,7 @@ static void DomNsOnInsertModern(xmlNodePtr pTop)
 				if( pAttr->ns == 0 || pAttr->ns->href == 0 || DomNsIsParked(pDoc,pAttr->ns) ){
 					continue;
 				}
-				pIn = xmlSearchNs(pDoc,pCur,pAttr->ns->prefix);
+				pIn = DomNsSearchUp(pDoc,pCur,pAttr->ns->prefix);
 				if( pIn && pIn->href && xmlStrEqual(pIn->href,pAttr->ns->href) ){
 					pAttr->ns = pIn;
 				}else{
