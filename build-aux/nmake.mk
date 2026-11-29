@@ -56,11 +56,13 @@ CURL_LIBS = "$(VCPKG_INSTALLED)\lib\libcurl.lib" crypt32.lib normaliz.lib wldap3
 # line before ext/zlib existed. The header sits directly in include\, already on
 # the search path from PCRE2_CFLAGS above, so only the library is named here.
 # The port's output name is not stable across vcpkg versions -- older trees ship
-# zlib.lib, this one ships zs.lib -- so pick whichever is actually installed
-# rather than guessing.
+# zlib.lib, later ones zs.lib, and zlib 1.4 (vcpkg, Nov 2026) libzs.lib -- so
+# pick whichever is actually installed rather than guessing.
 ZLIB_CFLAGS =
 !IF EXIST("$(VCPKG_INSTALLED)\lib\zlib.lib")
 ZLIB_LIBS = "$(VCPKG_INSTALLED)\lib\zlib.lib"
+!ELSEIF EXIST("$(VCPKG_INSTALLED)\lib\libzs.lib")
+ZLIB_LIBS = "$(VCPKG_INSTALLED)\lib\libzs.lib"
 !ELSE
 ZLIB_LIBS = "$(VCPKG_INSTALLED)\lib\zs.lib"
 !ENDIF
