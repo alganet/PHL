@@ -580,7 +580,11 @@ static phl_xmlwriter * XmlWriterOpenUri(ph7_context *pCtx,ph7_value *pArg,const 
 			/* open_basedir: the path resolved, so php handed it to libxml, whose
 			 * open was refused -- the stream layer's sentence, then libxml's */
 			PH7_VmThrowWarningFmt(pVm,"%s(%s): Failed to open stream: Operation not permitted",zFn,zSrc);
+#if LIBXML_VERSION < 21300
+			/* (libxml 2.13 stopped sending an error raised on no channel to the
+			 * generic handler, so php linked to 2.13+ never prints this one) */
 			PH7_VmThrowWarningFmt(pVm,"%s(): xmlNewTextWriterFilename : cannot open uri",zFn);
+#endif
 		}else{
 			SyString sFn;
 			SyStringInitFromBuf(&sFn,zFn,SyStrlen(zFn));

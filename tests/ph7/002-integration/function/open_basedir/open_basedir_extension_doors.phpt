@@ -13,7 +13,10 @@ $N = str_replace('\\', '/', $D);
 $norm = fn($s) => str_replace($N, 'D', str_replace('\\', '/', (string)$s));
 // libxml 2.13 reworded its loader's warning ("failed to load external entity
 // \"X\"" became "failed to load \"X\": <reason>"); php prints its own build's
-set_error_handler(function ($n, $s) use ($norm) { echo "  W: ", preg_replace('/failed to load (?:external entity )?("[^"]*")(?:: No such file or directory)?/', 'failed to load $1', $norm($s)), "\n"; return true; });
+// libxml before 2.13 also prints "xmlNewTextWriterFilename : cannot open uri" for
+// the refused xmlwriter_open_uri; 2.13+ raises it on no channel and it is never
+// seen. php prints its own build's answer, so that one line is set aside.
+set_error_handler(function ($n, $s) use ($norm) { if (str_contains($s, 'xmlNewTextWriterFilename : cannot open uri')) { return true; } echo "  W: ", preg_replace('/failed to load (?:external entity )?("[^"]*")(?:: No such file or directory)?/', 'failed to load $1', $norm($s)), "\n"; return true; });
 ini_set('open_basedir', "$D/in");
 $o = "$D/out/f.xml";
 $calls = [
@@ -72,7 +75,6 @@ SimpleXMLElement::asXML:
 xmlwriter_open_uri:
   W: xmlwriter_open_uri(): open_basedir restriction in effect. File(D/out/w.xml) is not within the allowed path(s): (D/in)
   W: xmlwriter_open_uri(D/out/w.xml): Failed to open stream: Operation not permitted
-  W: xmlwriter_open_uri(): xmlNewTextWriterFilename : cannot open uri
   = false
 inside: simplexml_load_file:
   = 'b'
