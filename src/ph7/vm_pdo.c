@@ -3264,13 +3264,8 @@ static sxi32 PdoSetupFetchMode(ph7_context *pCtx,phl_pdo_stmt *pSt,int nArg,ph7_
 	int nExtra = nArg - iModeArg;          /* arguments given BEHIND the mode */
 	char zBuf[64];
 	sxi32 rc;
-	/* php clears the statement's mode BEFORE it judges the new one, and clears
-	 * it to the CONNECTION's default rather than to what the statement was
-	 * carrying -- so a REFUSED setFetchMode() leaves a statement that was
-	 * fetching NUM answering whatever ATTR_DEFAULT_FETCH_MODE says. */
-	PdoStmtClearFetchState(pSt);
-	pSt->iFetchMode = pSt->pConn->iDefaultFetch;
-	pSt->iFetchColumn = 0;
+	/* php 8.5.13 judges the new mode FIRST and touches the statement only once
+	 * it passed: a REFUSED setFetchMode() leaves the mode it was carrying. */
 	if( iBase > PDO_FETCH_KEY_PAIR ){
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"%s(): Argument #%d ($%s) must be a bitmask of PDO::FETCH_* constants",
@@ -3357,6 +3352,11 @@ static sxi32 PdoSetupFetchMode(ph7_context *pCtx,phl_pdo_stmt *pSt,int nArg,ph7_
 			"%s() expects exactly %d arguments for the fetch mode provided, %d given",
 			zFn,iModeArg,nArg);
 	}
+	/* Accepted: the old mode goes, to the CONNECTION's default, then the new
+	 * one is put in its place. */
+	PdoStmtClearFetchState(pSt);
+	pSt->iFetchMode = pSt->pConn->iDefaultFetch;
+	pSt->iFetchColumn = 0;
 	if( iBase == PDO_FETCH_CLASS && (iMode & PDO_FETCH_CLASSTYPE) == 0 ){
 		int nName = 0;
 		const char *zName = ph7_value_to_string(apArg[iModeArg],&nName);

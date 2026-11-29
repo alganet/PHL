@@ -26,9 +26,8 @@ is pinned apart in pdo_fetch_mode_default.phpt.
 
 FETCH_CLASSTYPE falls back to stdClass for anything the first column cannot name.
 FETCH_CLASS with no class anywhere is php's own `No fetch class specified`. And
-the screen CLEARS the statement before it judges — to the connection's default
-(FETCH_BOTH here), not to what the statement was carrying — so a refused
-setFetchMode() moves a statement that was fetching NUM onto BOTH.
+the screen JUDGES before it touches the statement (php 8.5.13) — so a refused
+setFetchMode() leaves a statement that was fetching NUM fetching NUM.
 --FILE--
 <?php
 class FmRow { public $a; public $b; public $c; function __construct($c = null) { $this->c = $c; } }
@@ -352,13 +351,9 @@ array(4) {
 }
 PDOException: SQLSTATE[HY000]: General error: No fetch class specified
 ArgumentCountError
-array(4) {
-  ["a"]=>
-  string(5) "FmRow"
+array(2) {
   [0]=>
   string(5) "FmRow"
-  ["b"]=>
-  string(1) "x"
   [1]=>
   string(1) "x"
 }
