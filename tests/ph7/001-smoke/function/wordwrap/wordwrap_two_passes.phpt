@@ -17,14 +17,14 @@ foreach ([["abc-", 1, '-', true], ["abc-", 1, '-', false], ["-&\0-<x;-", 1, '-',
 }
 ?>
 --EXPECT--
-["abc-",1,"-",true] "a-b-c--"
+["abc-",1,"-",true] "a-b-c-"
 ["abc-",1,"-",false] "abc-"
-["-&\u0000-<x;-",1,"-",true] "-&-\u0000-<-x-;--"
+["-&\u0000-<x;-",1,"-",true] "-&-\u0000-<-x-;-"
 ["ab cd ef",2,"|",false] "ab|cd|ef"
 ["ab cd ef",2,"||",false] "ab||cd||ef"
 ["a b ",1,"|",false] "a|b|"
 ["a b|",1,"|",false] "a|b|"
-["xx--yy--",2,"--",true] "xx--yy----"
+["xx--yy--",2,"--",true] "xx--yy--"
 ["aa  bb",1,"\n",false] "aa\n bb"
 ["word longword",4,"\n",false] "word\nlongword"
 ["word longword",4,"\n",true] "word\nlong\nword"

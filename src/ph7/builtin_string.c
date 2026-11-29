@@ -5629,11 +5629,12 @@ PH7_PRIVATE int PH7_builtin_wordwrap(ph7_context *pCtx,int nArg,ph7_value **apAr
 	 * the current line (iStart) and the position of the last space seen on it
 	 * (iSpace). A break is emitted when the line reaches the width, at the last
 	 * space if there was one, otherwise (only when cut is enabled) hard at the
-	 * boundary. An existing break sequence in the input resets the line -- but
-	 * only one with text AFTER it: a break that ends the string is text.
+	 * boundary. An existing break sequence in the input resets the line, one
+	 * that ends the string included (php 8.5.13, GH-24116: before it a trailing
+	 * break was taken as text and wrapped again).
 	 */
 	while( iCur < iLen ){
-		if( iBreaklen < iLen - iCur && SyMemcmp(&zIn[iCur],zBreak,(sxu32)iBreaklen) == 0 ){
+		if( iBreaklen <= iLen - iCur && SyMemcmp(&zIn[iCur],zBreak,(sxu32)iBreaklen) == 0 ){
 			/* Existing break sequence in the input: copy it verbatim and reset the line. */
 			rc = SyBlobAppend(&sWorker,&zIn[iStart],(sxu32)(iCur - iStart + iBreaklen));
 			if( rc != SXRET_OK ){ goto oom; }
