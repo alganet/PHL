@@ -11,7 +11,9 @@ libxml's file loaders ask a userland wrapper's url_stat before opening
  * method is php's `is not implemented!` and the same, and one that throws ends
  * the load. A wrapper that refuses the open itself gets the stream layer's
  * warning before libxml's, and a scheme nothing answers to is named. */
-set_error_handler(function ($n, $s) { echo "  ERR[$n] $s\n"; return true; });
+// libxml 2.13 reworded its loader's warning ("failed to load external entity
+// \"X\"" became "failed to load \"X\": <reason>"); php prints its own build's
+set_error_handler(function ($n, $s) { echo "  ERR[$n] ", preg_replace('/failed to load (?:external entity )?("[^"]*")(?:: No such file or directory)?/', 'failed to load $1', $s), "\n"; return true; });
 class W { public $context; public $pos = 0; static $src = '<r/>'; static $stat = true; static $open = true;
   function stream_open($p, $m, $o, &$op) { echo "[open]"; return self::$open; }
   function stream_read($n) { $r = substr(self::$src, $this->pos, $n); $this->pos += strlen($r); return $r; }
@@ -36,28 +38,28 @@ echo "-- unknown scheme\n"; echo "  load: "; var_dump($d->load('zz://a.xml'));
   load: [url_stat 2][open]bool(true)
   sxe: [url_stat 2][open]bool(false)
 -- stat=false open=true
-  load: [url_stat 2]  ERR[2] DOMDocument::load(): I/O warning : failed to load external entity "ww://a.xml"
+  load: [url_stat 2]  ERR[2] DOMDocument::load(): I/O warning : failed to load "ww://a.xml"
 bool(false)
-  sxe: [url_stat 2]  ERR[2] simplexml_load_file(): I/O warning : failed to load external entity "ww://b.xml"
+  sxe: [url_stat 2]  ERR[2] simplexml_load_file(): I/O warning : failed to load "ww://b.xml"
 bool(false)
 -- stat=true open=false
   load: [url_stat 2][open]  ERR[2] DOMDocument::load(ww://a.xml): Failed to open stream: "W::stream_open" call failed
-  ERR[2] DOMDocument::load(): I/O warning : failed to load external entity "ww://a.xml"
+  ERR[2] DOMDocument::load(): I/O warning : failed to load "ww://a.xml"
 bool(false)
   sxe: [url_stat 2][open]  ERR[2] simplexml_load_file(ww://b.xml): Failed to open stream: "W::stream_open" call failed
-  ERR[2] simplexml_load_file(): I/O warning : failed to load external entity "ww://b.xml"
+  ERR[2] simplexml_load_file(): I/O warning : failed to load "ww://b.xml"
 bool(false)
 -- stat=throw open=true
   load: [url_stat 2]Exception: stat threw
   sxe: [url_stat 2]Exception: stat threw
 -- no url_stat
   load:   ERR[2] DOMDocument::load(): NoStat::url_stat is not implemented!
-  ERR[2] DOMDocument::load(): I/O warning : failed to load external entity "ns://a.xml"
+  ERR[2] DOMDocument::load(): I/O warning : failed to load "ns://a.xml"
 bool(false)
   loadHTMLFile:   ERR[2] DOMDocument::loadHTMLFile(): NoStat::url_stat is not implemented!
-  ERR[2] DOMDocument::loadHTMLFile(): I/O warning : failed to load external entity "ns://h.html"
+  ERR[2] DOMDocument::loadHTMLFile(): I/O warning : failed to load "ns://h.html"
 bool(false)
 -- unknown scheme
   load:   ERR[2] DOMDocument::load(): Unable to find the wrapper "zz" - did you forget to enable it when you configured PHP?
-  ERR[2] DOMDocument::load(): I/O warning : failed to load external entity "zz://a.xml"
+  ERR[2] DOMDocument::load(): I/O warning : failed to load "zz://a.xml"
 bool(false)

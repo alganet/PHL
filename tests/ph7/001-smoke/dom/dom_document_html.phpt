@@ -21,7 +21,9 @@ $hide = function ($s) use (&$dir) {
     $s = str_replace(['\\', "\n"], ['/', '\\n'], (string)$s);
     return str_ireplace(str_replace('\\', '/', $dir), 'DIR', $s);
 };
-set_error_handler(function ($no, $str) use ($hide) { echo "diag $no: ", $hide($str), "\n"; return true; });
+// libxml 2.13 reworded its loader's warning ("failed to load external entity
+// \"X\"" became "failed to load \"X\": <reason>"); php prints its own build's
+set_error_handler(function ($no, $str) use ($hide) { echo "diag $no: ", preg_replace('/failed to load (?:external entity )?("[^"]*")(?:: No such file or directory)?/', 'failed to load $1', $hide($str)), "\n"; return true; });
 
 // The HTML parser closes what the markup left open and supplies the implied
 // elements, and what comes out is an HTML DOCUMENT (node type 13) with no URI.
@@ -132,7 +134,7 @@ diag 2: DOMDocument::loadHTMLFile(): Document is empty in DIR/empty.html, line: 
 bool(true)
 uri names it=true children=1 root=NULL
 empty html=<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.0 Transitional//EN" "http://www.w3.org/TR/REC-html40/loose.dtd">\n\n
-diag 2: DOMDocument::loadHTMLFile(): I/O warning : failed to load external entity "DIR/nope.html"
+diag 2: DOMDocument::loadHTMLFile(): I/O warning : failed to load "DIR/nope.html"
 bool(false)
 ValueError: DOMDocument::loadHTML(): Argument #1 ($source) must not be empty
 ValueError: DOMDocument::loadHTMLFile(): Argument #1 ($filename) must not be empty

@@ -18,6 +18,9 @@ chdir($dir);
 $real = realpath($dir);
 file_put_contents("$dir/f.xml", '<r/>');
 set_error_handler(function ($no, $str) use ($dir, $real) {
+    // libxml 2.13 reworded its loader's warning ("failed to load external entity
+    // \"X\"" became "failed to load \"X\": <reason>"); php prints its own build's
+    $str = preg_replace('/failed to load (?:external entity )?("[^"]*")(?:: No such file or directory)?/', 'failed to load $1', $str);
     echo "  warning: ", str_replace([$real, $dir], 'DIR', $str), "\n";
     return true;
 });
@@ -34,14 +37,14 @@ chdir(sys_get_temp_dir());
 rmdir($dir);
 
 --EXPECT--
-load(sub/../m.xml):   warning: DOMDocument::load(): I/O warning : failed to load external entity "DIR/m.xml"
+load(sub/../m.xml):   warning: DOMDocument::load(): I/O warning : failed to load "DIR/m.xml"
 false
-load(./a/./b/../m.xml):   warning: DOMDocument::load(): I/O warning : failed to load external entity "DIR/a/m.xml"
+load(./a/./b/../m.xml):   warning: DOMDocument::load(): I/O warning : failed to load "DIR/a/m.xml"
 false
-load(a//b/m.xml):   warning: DOMDocument::load(): I/O warning : failed to load external entity "DIR/a/b/m.xml"
+load(a//b/m.xml):   warning: DOMDocument::load(): I/O warning : failed to load "DIR/a/b/m.xml"
 false
 load(nope/../f.xml): true
-schema:   warning: DOMDocument::schemaValidate(): I/O warning : failed to load external entity "DIR/missing.xsd"
+schema:   warning: DOMDocument::schemaValidate(): I/O warning : failed to load "DIR/missing.xsd"
   warning: DOMDocument::schemaValidate(): Failed to locate the main schema resource at 'DIR/missing.xsd'.
   warning: DOMDocument::schemaValidate(): Invalid Schema
 false

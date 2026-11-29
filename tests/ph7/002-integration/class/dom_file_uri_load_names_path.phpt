@@ -18,7 +18,9 @@ echo str_replace(__DIR__, 'DIR', $doc->documentURI), "\n";
 
 libxml_use_internal_errors(true);
 var_dump($doc->load('file:///nonexistent-dir/missing.xml'));
-echo trim(libxml_get_last_error()->message), "\n";
+// libxml 2.13 reworded its loader's warning ("failed to load external entity
+// \"X\"" became "failed to load \"X\": <reason>"); php prints its own build's
+echo preg_replace('/failed to load (?:external entity )?("[^"]*")(?:: No such file or directory)?/', 'failed to load $1', trim(libxml_get_last_error()->message)), "\n";
 ?>
 --CLEAN--
 <?php @unlink(__DIR__ . "/dom_file_uri_load_names_path.xml"); ?>
@@ -28,4 +30,4 @@ DIR/dom_file_uri_load_names_path.xml
 bool(true)
 DIR/dom_file_uri_load_names_path.xml
 bool(false)
-failed to load external entity "/nonexistent-dir/missing.xml"
+failed to load "/nonexistent-dir/missing.xml"

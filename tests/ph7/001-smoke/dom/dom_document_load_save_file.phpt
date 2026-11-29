@@ -38,7 +38,9 @@ $hide = function ($s) use (&$dir) {
 // Screening on error_reporting() would work in a subprocess, but the smoke
 // corpus shares ONE interpreter and does not promise an ambient value.
 @mkdir($dir);
-set_error_handler(function ($no, $str) use ($hide) { echo "diag $no: ", $hide($str), "\n"; return true; });
+// libxml 2.13 reworded its loader's warning ("failed to load external entity
+// \"X\"" became "failed to load \"X\": <reason>"); php prints its own build's
+set_error_handler(function ($no, $str) use ($hide) { echo "diag $no: ", preg_replace('/failed to load (?:external entity )?("[^"]*")(?:: No such file or directory)?/', 'failed to load $1', $hide($str)), "\n"; return true; });
 $in = "$dir/in.xml";
 file_put_contents($in, "<?xml version=\"1.0\" encoding=\"US-ASCII\"?>\n<r a=\"1\">\n  <x>t</x>\n  <e/>\n</r>\n");
 
@@ -105,8 +107,9 @@ libxml_use_internal_errors(true);
 $q = new DOMDocument;
 var_dump($q->load("$dir/nope.xml"));
 foreach (libxml_get_errors() as $err) {
-    echo 'queued level=', $err->level, ' code=', $err->code, ' line=', $err->line,
-         ' file=', var_export($err->file, true), ' msg=', $hide(trim($err->message)), "\n";
+    // (the loader's code moved with its words: XML_IO_LOAD_ERROR on 2.9, XML_IO_ENOENT on 2.13+)
+    echo 'queued level=', $err->level, ' code=', in_array($err->code, [1524, 1549], true) ? 'IO_LOAD' : $err->code, ' line=', $err->line,
+         ' file=', var_export($err->file, true), ' msg=', preg_replace('/failed to load (?:external entity )?("[^"]*")(?:: No such file or directory)?/', 'failed to load $1', $hide(trim($err->message))), "\n";
 }
 libxml_clear_errors();
 libxml_use_internal_errors(false);
@@ -129,7 +132,7 @@ opt=2  whole=<r><e/><x>t</x></r>                            node=<r><e/><x>t</x>
        file=<?xml version="1.0"?><r><e/><x>t</x></r>
 opt=6  whole=<r><e></e><x>t</x></r>                         node=<r><e></e><x>t</x></r>
        file=<?xml version="1.0"?><r><e></e><x>t</x></r>
-diag 2: DOMDocument::load(): I/O warning : failed to load external entity "DIR/nope.xml"
+diag 2: DOMDocument::load(): I/O warning : failed to load "DIR/nope.xml"
 bool(false)
 kept=<?xml version="1.0"?><keep/>
 ValueError: DOMDocument::load(): Argument #1 ($filename) must not be empty
@@ -141,4 +144,4 @@ bool(false)
 diag 2: DOMDocument::load(): Document is empty in DIR/empty.xml, line: 1
 bool(false)
 bool(false)
-queued level=1 code=1549 line=0 file='' msg=failed to load external entity "DIR/nope.xml"
+queued level=1 code=IO_LOAD line=0 file='' msg=failed to load "DIR/nope.xml"

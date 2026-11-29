@@ -11,7 +11,9 @@ file_put_contents("$D/out/f.xml", "<a/>");
 file_put_contents("$D/in/g.xml", "<b/>");
 $N = str_replace('\\', '/', $D);
 $norm = fn($s) => str_replace($N, 'D', str_replace('\\', '/', (string)$s));
-set_error_handler(function ($n, $s) use ($norm) { echo "  W: ", $norm($s), "\n"; return true; });
+// libxml 2.13 reworded its loader's warning ("failed to load external entity
+// \"X\"" became "failed to load \"X\": <reason>"); php prints its own build's
+set_error_handler(function ($n, $s) use ($norm) { echo "  W: ", preg_replace('/failed to load (?:external entity )?("[^"]*")(?:: No such file or directory)?/', 'failed to load $1', $norm($s)), "\n"; return true; });
 ini_set('open_basedir', "$D/in");
 $o = "$D/out/f.xml";
 $calls = [
@@ -54,14 +56,14 @@ compress.zlib://:
   W: file_get_contents(compress.zlib://D/out/f.xml): Failed to open stream: operation failed
   = false
 DOMDocument::load:
-  W: DOMDocument::load(): I/O warning : failed to load external entity "D/out/f.xml"
+  W: DOMDocument::load(): I/O warning : failed to load "D/out/f.xml"
   = false
 DOMDocument::save:
   W: DOMDocument::save(): open_basedir restriction in effect. File(D/out/s.xml) is not within the allowed path(s): (D/in)
   W: DOMDocument::save(D/out/s.xml): Failed to open stream: Operation not permitted
   = false
 simplexml_load_file:
-  W: simplexml_load_file(): I/O warning : failed to load external entity "D/out/f.xml"
+  W: simplexml_load_file(): I/O warning : failed to load "D/out/f.xml"
   = false
 SimpleXMLElement::asXML:
   W: SimpleXMLElement::asXML(): open_basedir restriction in effect. File(D/out/x.xml) is not within the allowed path(s): (D/in)

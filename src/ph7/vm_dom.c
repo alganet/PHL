@@ -9256,21 +9256,33 @@ static int DomReadFileAs(ph7_context *pCtx,const char *zFile,int nFile,const cha
 		const ph7_vfs *pVfs = pVm->pEngine->pVfs;
 		SyBlob sMsg;
 		sxu32 nMark;
+		int iIoCode;
 		if( !bBasedir && !bAbsent && pStream && pStream != pVm->pDefStream ){
 			VfsThrowOpenWarning(pCtx,zFile);
 		}else if( !bBasedir && !bAbsent && pVfs && pVfs->xFileExists && pVfs->xFileExists(zFile) == PH7_OK ){
 			VfsThrowOpenWarning(pCtx,zFile);
 		}
 		SyBlobInit(&sMsg,&pVm->sAllocator);
+		/* The words are the LINKED libxml's: 2.13 rewrote its loader's report
+		 * (xmlCtxtErrIO) to name the reason and file it under XML_IO_ENOENT, and
+		 * since php's opener only answers "no stream", the reason is always
+		 * ENOENT's -- for an unreadable file and an open_basedir refusal too. */
+#if LIBXML_VERSION >= 21300
+		SyBlobFormat(&sMsg,"failed to load \"%s\": No such file or directory\n",
+			(const char *)SyBlobData(pPath));
+		iIoCode = XML_IO_ENOENT;
+#else
 		SyBlobFormat(&sMsg,"failed to load external entity \"%s\"\n",
 			(const char *)SyBlobData(pPath));
+		iIoCode = XML_IO_LOAD_ERROR;
+#endif
 		SyBlobNullAppend(&sMsg);
 		/* Both of libxml's channels, as php feeds them: the structured copy is
 		 * what `libxml_get_errors()`/`libxml_get_last_error()` answer (level
 		 * WARNING, no file, no line), and the generic one is the text that gets
 		 * PRINTED -- with the severity spelled into it and at E_WARNING. */
 		nMark = PH7_LibxmlCaptureBegin(pVm);
-		PH7_LibxmlQueueError(pVm,XML_ERR_WARNING,XML_IO_LOAD_ERROR,0,0,
+		PH7_LibxmlQueueError(pVm,XML_ERR_WARNING,iIoCode,0,0,
 			(const char *)SyBlobData(&sMsg),0);
 		if( pVm->bLibxmlInternalErr ){
 			xmlSetStructuredErrorFunc(0,0);   /* nothing to drain: it stays queued */
