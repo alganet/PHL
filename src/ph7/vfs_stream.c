@@ -13623,6 +13623,7 @@ PH7_PRIVATE int PH7_builtin_sha1_file(ph7_context *pCtx,int nArg,ph7_value **apA
 	void *pHandle;
 	ph7_int64 n;
 	int nLen;
+	int bFailed = 0;
 	if( nArg < 1 || !VmPathArgString(apArg[0]) ){
 		/* Missing/Invalid arguments,return FALSE */
 		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Expecting a file path");
@@ -13659,6 +13660,7 @@ PH7_PRIVATE int PH7_builtin_sha1_file(ph7_context *pCtx,int nArg,ph7_value **apA
 		n = pStream->xRead(pHandle,zBuf,sizeof(zBuf));
 		if( n < 0 ){
 			(void)PH7_VfsRawReadFailed(pCtx,pStream,(ph7_int64)sizeof(zBuf),errno);
+			bFailed = 1;
 		}
 		if( n < 1 ){
 			/* EOF or IO error,break immediately */
@@ -13668,6 +13670,12 @@ PH7_PRIVATE int PH7_builtin_sha1_file(ph7_context *pCtx,int nArg,ph7_value **apA
 	}
 	/* Close the stream */
 	PH7_StreamCloseHandle(pStream,pHandle);
+	if( bFailed ){
+		/* php 8.5.13 rejects an incomplete read: false, not the digest of
+		 * what was read (md5_file() still answers the digest) */
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Extract the digest */
 	SHA1Final(&sCtx,zDigest);
 	if( raw_output ){

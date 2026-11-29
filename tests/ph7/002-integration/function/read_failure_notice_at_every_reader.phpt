@@ -57,7 +57,7 @@ md5_file:
   => 'd41d8cd98f00b204e9800998ecf8427e'
 sha1_file:
   [8] sha1_file(): Read of N bytes failed with errno=21 Is a directory
-  => 'da39a3ee5e6b4b0d3255bfef95601890afd80709'
+  => false
 stream_get_contents:
   [8] stream_get_contents(): Read of N bytes failed with errno=21 Is a directory
   => ''
