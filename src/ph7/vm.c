@@ -14442,6 +14442,15 @@ static int VmFileUrlPath(const char *zIn,int nByte,int nScheme,const char **pzPa
 	while( &zPath[1] < zEnd && zPath[1] == '/' ){
 		zPath++;
 	}
+#ifdef __WINNT__
+	/* php's locate_url_wrapper keeps that last slash only when no DRIVE
+	 * follows it: file:///C:/x and file://localhost/C:/x both open C:/x. It
+	 * was the stat family alone that knew this, so fopen() of any file:// url
+	 * with a drive opened "/C:/x" and failed. */
+	if( &zPath[3] <= zEnd && zPath[0] == '/' && zPath[2] == ':' ){
+		zPath++;
+	}
+#endif
 	*pzPath = zPath;
 	return 1;
 }
@@ -14469,14 +14478,6 @@ PH7_PRIVATE const char * PH7_VmFileUrlLocalPath(const char *zPath)
 	if( !VmFileUrlPath(zPath,nByte,nScheme,&zOut) ){
 		return zPath;
 	}
-#ifdef __WINNT__
-	/* The one piece that is only true here: the leading slash php's own strip
-	 * leaves in front of a DRIVE is not part of a Windows path, so
-	 * file:///C:/x and file://localhost/C:/x both name C:/x. */
-	if( zOut[0] == '/' && zOut[1] != 0 && zOut[2] == ':' ){
-		zOut++;
-	}
-#endif
 	return zOut;
 }
 #if !defined(PH7_DISABLE_BUILTIN_FUNC) || !defined(PH7_DISABLE_DISK_IO)
