@@ -4104,7 +4104,7 @@ static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass)
 			 * refusal is held, as compile fatals are: php parsed the case -- `case
 			 * NAME [= expr];`, any word a name -- and the rest of the file first, so
 			 * a syntax error anywhere after is its answer. */
-			SyToken *pName = &pGen->pIn[1];
+			SyToken *pCaseName = &pGen->pIn[1];
 			SyToken *p;
 			rc = PH7_GenCompileError(pGen,E_ERROR,pGen->pIn->nLine,"Case can only be used in enums");
 			if( rc == SXERR_ABORT ){
@@ -4113,11 +4113,11 @@ static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass)
 			if( pGen->bFatalHeld ){
 				pGen->bFatalArmed = 1;
 			}
-			if( pName >= pGen->pEnd || (pName->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
-				rc = PH7_GenSyntaxError(pGen,PH7_ExprTokenInStream(pGen,pName),0);
+			if( pCaseName >= pGen->pEnd || (pCaseName->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+				rc = PH7_GenSyntaxError(pGen,PH7_ExprTokenInStream(pGen,pCaseName),0);
 				return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
 			}
-			p = &pName[1];
+			p = &pCaseName[1];
 			if( p < pGen->pEnd && (p->nType & PH7_TK_EQUAL) ){
 				SyToken *pSemi;
 				sxi32 iDepth = 0;

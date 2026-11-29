@@ -5173,7 +5173,7 @@ static sxi32 GenStateEmitExprCode(
 			}
 			{
 				sxu32 nRhsFirst = PH7_VmInstrLength(pGen->pVm);
-				sxu32 nRhsNsBase = SySetUsed(&pGen->aNullsafeJmp);
+				sxu32 nMemberNsBase = SySetUsed(&pGen->aNullsafeJmp);
 				rc = GenStateEmitExprCode(&(*pGen),pNode->pRight,iRhsFlags|EXPR_FLAG_RDONLY_LOAD);
 				if( rc == SXRET_OK && iVmOp == PH7_OP_CAT && pNode->pOp->iOp == EXPR_OP_DOT
 				 && nRhsFirst < PH7_VmInstrLength(pGen->pVm)
@@ -5185,7 +5185,7 @@ static sxi32 GenStateEmitExprCode(
 					 * `$o->{$n?->p}`) is its own nullsafe scope, as a subscript's
 					 * index is: a `?->` cut short in it answers null for the NAME,
 					 * which the access then refuses -- it does not skip the access. */
-					GenStatePatchNullsafeJumps(pGen,nRhsNsBase);
+					GenStatePatchNullsafeJumps(pGen,nMemberNsBase);
 				}
 				if( rc == SXRET_OK && bCeBadClass ){
 					ph7_value sName;

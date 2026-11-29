@@ -381,7 +381,7 @@ static int PHPStreamFdOpen(const char *zNum,ph7_value *pResource,void **ppHandle
 		int iErr = errno;
 		SyBufferFormat(zMsg,sizeof(zMsg),
 			"Error duping file descriptor %qd; possibly it doesn't exist: [%d]: %s",
-			iOrig,iErr,strerror(iErr));
+			iOrig,iErr,VfsStrerror(iErr));
 		PH7_StreamSetOpenErrorCopy(pVm,zMsg);
 		return -1;
 	}

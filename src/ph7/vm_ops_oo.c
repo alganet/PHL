@@ -1591,7 +1591,7 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					 * the ordinary undefined-method Error — so this sits in the
 					 * attribute branch only. */
 					const char *zNulMagic;
-					int cNulGuard;
+					sxu8 cNulGuard;
 					if( pInstr->iP2 == PH7_MEMBER_UNSET ){
 						zNulMagic = "__unset";
 						cNulGuard = 'u';
@@ -2427,7 +2427,7 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 								rc = rcGt;
 								PH7_THROW_ROUTE_MIDEXPR(rc)
 							}
-							if( nGetRef != SXU32_HIGH && (sMagicRet.iFlags & MEMOBJ_ALL) != iTypeBits ){
+							if( nGetRef != SXU32_HIGH && (sxu32)(sMagicRet.iFlags & MEMOBJ_ALL) != iTypeBits ){
 								ph7_value *pRefd = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nGetRef);
 								if( pRefd ){
 									PH7_MemObjStore(&sMagicRet,pRefd);

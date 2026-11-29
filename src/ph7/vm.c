@@ -9535,7 +9535,10 @@ PH7_PRIVATE sxi32 PH7_VmConfigure(
 		break;
 								  }
 	case PH7_VM_CONFIG_NEXT_SCRIPT: {
-		pVm->xNextScript = va_arg(ap,const char *(*)(ph7_vm *,void *));
+		/* (through a typedef: MSVC's va_arg cannot take a function-pointer
+		 * type spelled out) */
+		typedef const char *(*VmNextScriptFn)(ph7_vm *,void *);
+		pVm->xNextScript = va_arg(ap,VmNextScriptFn);
 		pVm->pNextScriptData = va_arg(ap,void *);
 		break;
 	}
@@ -12221,7 +12224,7 @@ PH7_PRIVATE sxi32 PH7_VmByteCodeExec(ph7_vm *pVm)
 				}
 			}
 			/* -r code is php's zend_eval_string_ex with its exceptions handled */
-			pVm->bEvalOwnsUncaught = pVm->bMainPhpOnly;
+			pVm->bEvalOwnsUncaught = (sxu8)(pVm->bMainPhpOnly != 0);
 			rcMain = VmByteCodeExec(&(*pVm),(VmInstr *)SySetBasePtr(pVm->pByteContainer),pVm->aOps,-1,&pVm->sExec,0,FALSE,0,0,FALSE,0,&pVm->aOps,&nOpsCap,nOpsCap);
 			pVm->bEvalOwnsUncaught = 0;
 			if( (rcMain != SXERR_ABORT || pVm->bHaltRequested) && !pVm->bFatalBailout ){

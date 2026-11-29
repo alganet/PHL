@@ -11054,7 +11054,7 @@ NativeCall:
 		 * VmResolveNamedArgs to walk, so its signature string is the source of names
 		 * and defaults (PH7_VmBindNamedArgsToSig). Without this every named argument
 		 * simply stayed where it was WRITTEN. */
-		sTailMap.aNames = 0;
+		SyZero(&sTailMap,sizeof(sTailMap));
 		if( pEffCallMap && pEffCallMap->bHasNamed && nGiven > 0 ){
 			rc = PH7_VmBindNamedArgsToSig(&sCtx,pFunc,pEffCallMap,&aArg,&nGiven,
 				&nExtraNamed,&sTailMap);

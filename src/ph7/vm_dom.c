@@ -21022,7 +21022,7 @@ static int CssParsePseudo(css_sel *p,css_simple *pOut,int bElem)
 		/* lexbor's own function: one string or identifier, then an optional
 		 * `i` flag. php's adapted matcher has no case for it, so it parses
 		 * and never matches. An empty argument is lexbor's END token. */
-		sxu32 iOff;
+		sxu32 iValOff;
 		int nVal,q;
 		p->i++;                   /* past the `(` */
 		CssSkipWs(p);
@@ -21033,7 +21033,7 @@ static int CssParsePseudo(css_sel *p,css_simple *pOut,int bElem)
 		if( q != '"' && q != '\'' && !CssIsNameStart(p,p->i) ){
 			return CssFailToken(p);
 		}
-		if( !CssReadValue(p,&iOff,&nVal) ){
+		if( !CssReadValue(p,&iValOff,&nVal) ){
 			return 0;
 		}
 		CssSkipWs(p);

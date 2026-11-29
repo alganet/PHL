@@ -52,6 +52,13 @@
  */
 #ifndef PH7_DISABLE_BUILTIN_FUNC
 #include "uri_rfc3986.h"
+#if defined(_MSC_VER)
+/* Vendored uriparser, kept as upstream wrote it. Under cl /W4 /WX two of its
+ * idioms are fatal: URI_UNUSED() names a parameter gcc's attribute marks unused
+ * and cl does not (C4100), and the toString writers add a size_t to an int
+ * count that the line before each one has already bounded by INT_MAX (C4267). */
+#pragma warning(disable:4100 4267)
+#endif
 #define URI_UT(x) x
 /* ---- UriSets.h ---- */
 /**

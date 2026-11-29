@@ -900,7 +900,7 @@ static sxi32 VmExecIncludedFile(
 	int isNew;
 	const char *zForget = 0;   /* a file the read failed: its name, freed at the end */
 	int bFellBack;
-	SyString sIncTop;
+	SyString sIncTop = {0,0};
 	int bIncTopHid = 0;
 	/* Initialize fields */
 	pVm = pCtx->pVm;

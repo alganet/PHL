@@ -1372,7 +1372,7 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 	char zFilePath[PHL_MAX_PATH];
 	char zVpath[PHL_MAX_PATH];
 	char zPathInfo[PHL_MAX_PATH];
-	long nFileSize;
+	long nFileSize = 0;
 	int rc, bFound, bNul;
 	/* Extract request line */
 	ExtractRequestLine(zRawRequest, zMethod, sizeof(zMethod), zUri, sizeof(zUri), &bNul);

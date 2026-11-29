@@ -1662,7 +1662,14 @@ PH7_PRIVATE void PH7_BrowscapStartup(ph7_vm *pVm)
 	SyBlobInit(&sFile,&pVm->sAllocator);
 	if( PH7_VmIniIsSet(pVm,"browscap",&sFile) && SyBlobLength(&sFile) > 0 ){
 		SyBlobNullAppend(&sFile);
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable:4996)   /* fopen: MSVC's "may be unsafe" under /WX */
+#endif
 		pFile = fopen((const char *)SyBlobData(&sFile),"rb");
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 		if( pFile ){
 			char zBuf[4096];
 			size_t nRead;

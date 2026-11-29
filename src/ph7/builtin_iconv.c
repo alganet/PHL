@@ -733,7 +733,7 @@ static int IcvU7B64Val(unsigned int c,int bImap)
 	if( c >= 'a' && c <= 'z' ) return (int)(c - 'a') + 26;
 	if( c >= '0' && c <= '9' ) return (int)(c - '0') + 52;
 	if( c == '+' ) return 62;
-	if( c == (bImap ? ',' : '/') ) return 63;
+	if( c == (unsigned int)(bImap ? ',' : '/') ) return 63;
 	return -1;
 }
 /* What glibc's decoder takes as itself outside a run: RFC 2152's direct and
@@ -2357,7 +2357,7 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 		return 1;
 	}
 	if( iEnc == ICV_EUCJPMS ){
-		int n = PH7_EucJpMsEncode(cp,zEnc);
+		n = PH7_EucJpMsEncode(cp,zEnc);
 		if( n == 0 ){
 			return IcvIsTagChar(cp);
 		}
@@ -2369,7 +2369,7 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 		return r > 0 ? 1 : IcvIsTagChar(cp);
 	}
 	if( iEnc == ICV_BIG5HKSCS ){
-		int n = IcvHkscsEncode(cp,zEnc);
+		n = IcvHkscsEncode(cp,zEnc);
 		if( n == 0 ){
 			return IcvIsTagChar(cp);
 		}
@@ -2377,7 +2377,7 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 		return 1;
 	}
 	if( iEnc == ICV_IBM943 ){
-		int n = IcvIbm943Encode(cp,zEnc);
+		n = IcvIbm943Encode(cp,zEnc);
 		if( n == 0 ){
 			return IcvIsTagChar(cp);
 		}
@@ -2385,7 +2385,7 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 		return 1;
 	}
 	if( iEnc == ICV_CP932 ){
-		int n = PH7_Cp932Encode(cp,zEnc);
+		n = PH7_Cp932Encode(cp,zEnc);
 		if( n == 0 ){
 			return IcvIsTagChar(cp);
 		}
@@ -2393,7 +2393,7 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 		return 1;
 	}
 	if( iEnc == ICV_GB18030 ){
-		int n = PH7_Gb18030Encode(cp,zEnc);
+		n = PH7_Gb18030Encode(cp,zEnc);
 		if( n == 0 ){
 			return 0;
 		}
