@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 #include "ph7int.h"
+#ifdef _MSC_VER
+#include <stdlib.h>   /* _set_invalid_parameter_handler */
+#endif
 /* This file implement the public interfaces presented to host-applications.
  * Routines in other files are for internal use by PH7 and should not be
  * accessed by users of the library.
@@ -372,6 +375,21 @@ int ph7_lib_config(int nConfigOp,...)
  * thread have finished the initialization process, then the subsequent threads must block
  * until the initialization process is done.
  */
+#ifdef _MSC_VER
+/*
+ * php's dummy_invalid_parameter_handler: the MSVC CRT answers a bad argument
+ * (a _dup() or _get_osfhandle() of a descriptor that is not open, say) by
+ * calling this handler, whose default ends the process. php installs one that
+ * returns, so the call fails with errno set and the script sees the refusal
+ * -- php://fd/900 is a warning, not a crash. Installed only over the default,
+ * as php does.
+ */
+static void PH7CrtInvalidParameter(const wchar_t *zExpr,const wchar_t *zFunc,
+	const wchar_t *zFile,unsigned int iLine,uintptr_t pReserved)
+{
+	(void)zExpr; (void)zFunc; (void)zFile; (void)iLine; (void)pReserved;
+}
+#endif
 static sxi32 PH7CoreInitialize(void)
 {
 	const ph7_vfs *pVfs; /* Built-in vfs */
@@ -387,6 +405,14 @@ static sxi32 PH7CoreInitialize(void)
 	if( sMPGlobal.nMagic == PH7_LIB_MAGIC ){
 		return PH7_OK; /* Already initialized */
 	}
+#ifdef _MSC_VER
+	{
+		_invalid_parameter_handler xOld = _set_invalid_parameter_handler(PH7CrtInvalidParameter);
+		if( xOld != 0 ){
+			_set_invalid_parameter_handler(xOld);
+		}
+	}
+#endif
 	/* Point to the built-in vfs */
 	pVfs = PH7_ExportBuiltinVfs();
 	/* Install it */
