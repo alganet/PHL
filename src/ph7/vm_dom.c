@@ -6435,7 +6435,7 @@ static xmlNodePtr DomAttrSiblingNext(int bModern,phl_xmldoc *pShell,xmlNodePtr p
  * object `getAttributeNode('xmlns:p')` answers -- and the chain is put back
  * afterwards (a PHP callback the evaluation calls runs with it put back too).
  */
-static void DomDeclSpliceElem(phl_xmldoc *pShell,xmlNodePtr pElem,SySet *pRec,SySet *pScratch)
+static void DomDeclSpliceElem(phl_xmldoc *pShell,xmlNodePtr pElem,SySet *pScratch)
 {
 	xmlAttrPtr pA,pPrev = 0;
 	xmlNsPtr pN;
@@ -6458,9 +6458,6 @@ static void DomDeclSpliceElem(phl_xmldoc *pShell,xmlNodePtr pElem,SySet *pRec,Sy
 			SySetPut(pScratch,(const void *)&pOne);
 		}
 		DomMapWalkNext(pElem,&pA,&pN);
-	}
-	if( SySetPut(pRec,(const void *)&pElem) != SXRET_OK ){
-		return;
 	}
 	apOne = (xmlAttrPtr *)SySetBasePtr(pScratch);
 	n = SySetUsed(pScratch);
@@ -6485,7 +6482,21 @@ PH7_PRIVATE void PH7_DomDeclSpliceOpen(phl_xmldoc *pShell,void *pAt,SySet *pRec)
 	for( pCur = pRoot ; pCur ; ){
 		if( pCur->type == XML_ELEMENT_NODE ){
 			if( pCur->nsDef ){
-				DomDeclSpliceElem(pShell,pCur,pRec,&sScratch);
+				/* Recorded as a pair, the element and the declaration list it
+				 * gives up: php's tree has no libxml declarations at all (they
+				 * are attributes and a per-document map), so the XPath
+				 * `namespace::` axis there finds only the implicit `xml`
+				 * binding on each element, and a count over it says so. */
+				xmlNodePtr pDefs = (xmlNodePtr)pCur->nsDef;
+				if( SySetPut(pRec,(const void *)&pCur) != SXRET_OK ){
+					break;
+				}
+				if( SySetPut(pRec,(const void *)&pDefs) != SXRET_OK ){
+					SySetPop(pRec);
+					break;
+				}
+				DomDeclSpliceElem(pShell,pCur,&sScratch);
+				pCur->nsDef = 0;
 			}
 			if( pCur->children ){
 				pCur = pCur->children;
@@ -6510,8 +6521,10 @@ PH7_PRIVATE void PH7_DomDeclSpliceClose(phl_xmldoc *pShell,SySet *pRec)
 {
 	xmlNodePtr *apElem = (xmlNodePtr *)SySetBasePtr(pRec);
 	sxu32 i;
-	for( i = 0 ; i < SySetUsed(pRec) ; ++i ){
-		xmlAttrPtr p = apElem[i]->properties,pHead = 0,pTail = 0;
+	for( i = 0 ; i + 1 < SySetUsed(pRec) ; i += 2 ){
+		xmlAttrPtr p,pHead = 0,pTail = 0;
+		apElem[i]->nsDef = (xmlNsPtr)apElem[i+1];
+		p = apElem[i]->properties;
 		while( p ){
 			xmlAttrPtr pNext = p->next;
 			if( DomNsAttrStandIn(pShell,(xmlNodePtr)p) ){
