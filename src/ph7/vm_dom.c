@@ -8874,6 +8874,33 @@ static void DomRestoreWarnings(ph7_vm *pVm,phl_dom_errsave sSave)
 	pVm->bErrReport = sSave.bOn;
 }
 /*
+ * Does the name carry a URI scheme the way php's dom_get_valid_file_path()
+ * finds one? It escapes the name (all but letters, digits, `-_.!~*'()` and
+ * `:`) and parses it as a URI reference, so a scheme is a letter, then
+ * letters, digits, `-` or `.`, then a colon -- `+` is escaped away before the
+ * parse sees it. A name with one is handed to libxml AS WRITTEN unless it is a
+ * local file uri: `ab:c/../m.xml`, `file:/tmp/x`, and on Windows every drive
+ * path (`C:` reads as a scheme there too).
+ */
+static int DomHasUriScheme(const char *z,int n)
+{
+	int i;
+	if( n < 2 || !((z[0] >= 'a' && z[0] <= 'z') || (z[0] >= 'A' && z[0] <= 'Z')) ){
+		return 0;
+	}
+	for( i = 1 ; i < n ; ++i ){
+		int c = (unsigned char)z[i];
+		if( c == ':' ){
+			return 1;
+		}
+		if( !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		 || c == '-' || c == '.') ){
+			return 0;
+		}
+	}
+	return 0;
+}
+/*
  * How many bytes of a LOCAL file uri come before the path it names, or 0 for
  * a name that is none -- php's dom_get_valid_file_path(). `file:///` and
  * `file://localhost/` keep their last slash (the path is absolute); on Windows
@@ -8995,28 +9022,47 @@ static xmlChar * DomFileUri(const xmlChar *zName)
 /*
  * php's expand_filepath() names a path that is not there LEXICALLY: an empty
  * or `.` segment goes, and `..` takes the segment before it (never the root).
- * Only a '/'-separated absolute path is rewritten.
+ * Only an absolute path is rewritten: '/'-rooted here, and on Windows one
+ * rooted at a drive (`C:\`), where either slash separates and the name is
+ * written back with php's `\`. (A UNC name is left alone: php also resolves
+ * the share there, and writes its host in capitals.)
  */
 static void DomPathLexical(SyBlob *pPath)
 {
 	const char *z = (const char *)SyBlobData(pPath);
-	sxu32 n = SyBlobLength(pPath),i = 0,nOut = 0;
+	sxu32 n = SyBlobLength(pPath),i = 0,nOut = 0,nRoot;
 	char *zOut;
+#if defined(__WINNT__) || defined(_WIN32)
+	const char cSep = '\\';
+#define DOM_LEX_SEP(C) ((C) == '/' || (C) == '\\')
+	if( n >= 3 && z[1] == ':' && DOM_LEX_SEP(z[2])
+	 && ((z[0] >= 'A' && z[0] <= 'Z') || (z[0] >= 'a' && z[0] <= 'z')) ){
+		nRoot = 2;                 /* `C:` -- the root separator follows */
+	}else{
+		return;
+	}
+#else
+	const char cSep = '/';
+#define DOM_LEX_SEP(C) ((C) == '/')
 	if( n == 0 || z[0] != '/' || SyBlobSearch((const void *)z,n,(const void *)"\\",1,&i) == SXRET_OK ){
 		return;
 	}
-	zOut = (char *)SyMemBackendAlloc(SyBlobGetAllocator(pPath),n + 1);
+	nRoot = 0;
+#endif
+	zOut = (char *)SyMemBackendAlloc(SyBlobGetAllocator(pPath),n + 2);
 	if( zOut == 0 ){
 		return;
 	}
-	i = 0;
+	for( i = 0 ; i < nRoot ; ++i ){
+		zOut[nOut++] = DOM_LEX_SEP(z[i]) ? cSep : z[i];
+	}
 	while( i < n ){
 		sxu32 iSeg,nSeg;
-		while( i < n && z[i] == '/' ){
+		while( i < n && DOM_LEX_SEP(z[i]) ){
 			i++;
 		}
 		iSeg = i;
-		while( i < n && z[i] != '/' ){
+		while( i < n && !DOM_LEX_SEP(z[i]) ){
 			i++;
 		}
 		nSeg = i - iSeg;
@@ -9024,21 +9070,22 @@ static void DomPathLexical(SyBlob *pPath)
 			continue;
 		}
 		if( nSeg == 2 && z[iSeg] == '.' && z[iSeg + 1] == '.' ){
-			while( nOut > 0 && zOut[nOut - 1] != '/' ){
+			while( nOut > nRoot && zOut[nOut - 1] != cSep ){
 				nOut--;
 			}
-			if( nOut > 0 ){
+			if( nOut > nRoot ){
 				nOut--;            /* the separator before it */
 			}
 			continue;
 		}
-		zOut[nOut++] = '/';
+		zOut[nOut++] = cSep;
 		SyMemcpy(&z[iSeg],&zOut[nOut],nSeg);
 		nOut += nSeg;
 	}
-	if( nOut == 0 ){
-		zOut[nOut++] = '/';
+	if( nOut == nRoot ){
+		zOut[nOut++] = cSep;
 	}
+#undef DOM_LEX_SEP
 	SyBlobReset(pPath);
 	SyBlobAppend(pPath,zOut,nOut);
 	SyMemBackendFree(SyBlobGetAllocator(pPath),zOut);
@@ -9228,7 +9275,7 @@ static void DomValidFilePath(ph7_context *pCtx,const char *zFile,int nFile,int b
 	if( nSkip > 0 ){
 		/* `file:///a/b` is `/a/b` (`file:///C:/a` is `C:/a` on Windows) */
 		DomAbsPath(pCtx,zFile + nSkip,pPath);
-	}else if( bVerbatim || nScheme > 0 || DomIsStreamPath(zFile) ){
+	}else if( bVerbatim || nScheme > 0 || DomHasUriScheme(zFile,nFile) || DomIsStreamPath(zFile) ){
 		/* (a url is libxml's name for itself, never a path to make absolute --
 		 * a file uri naming another host included) */
 		SyBlobInit(pPath,&pCtx->pVm->sAllocator);

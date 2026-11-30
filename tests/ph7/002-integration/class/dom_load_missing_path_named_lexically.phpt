@@ -7,9 +7,11 @@ DOMDocument names a path that is not there with its . and .. segments resolved
 php's dom_get_valid_file_path() falls back to expand_filepath() for a path
 realpath() cannot answer, which drops empty and `.` segments and lets `..`
 take the segment before it: `sub/../m.xml` is named DIR/m.xml in the load
-failure, whether or not `sub` exists. The same name reaches a schema load.
---SKIPIF--
-<?php if (PHP_OS_FAMILY === 'Windows') die('skip the lexical naming here covers /-separated paths only'); ?>
+failure, whether or not `sub` exists (on Windows with php's backslashes, which
+the handler below folds). The same name reaches a schema load. A name that
+parses as a URI with a scheme -- `ab:c/...`, `file:/...` -- is no path at all
+and goes to libxml as written; only `file:///` and `file://localhost/` are
+taken as the local path they carry.
 --FILE--
 <?php
 $dir = sys_get_temp_dir() . '/phl-lexical-path-' . getmypid();
@@ -21,10 +23,12 @@ set_error_handler(function ($no, $str) use ($dir, $real) {
     // libxml 2.13 reworded its loader's warning ("failed to load external entity
     // \"X\"" became "failed to load \"X\": <reason>"); php prints its own build's
     $str = preg_replace('/failed to load (?:external entity )?("[^"]*")(?:: No such file or directory)?/', 'failed to load $1', $str);
-    echo "  warning: ", str_replace([$real, $dir], 'DIR', $str), "\n";
+    echo "  warning: ", str_replace('\\', '/', str_replace([$real, $dir], 'DIR', $str)), "\n";
     return true;
 });
-foreach (['sub/../m.xml', './a/./b/../m.xml', 'a//b/m.xml', 'nope/../f.xml'] as $p) {
+foreach (['sub/../m.xml', './a/./b/../m.xml', 'a//b/m.xml', 'nope/../f.xml',
+         'ab:c/../m.xml', 'a1.x-y:z/./m.xml', '9a:z/../m.xml', 'a+b:z/../m.xml',
+         'file:/nowhere/q/../m.xml'] as $p) {
     $d = new DOMDocument;
     echo "load($p): ", var_export($d->load($p), true), "\n";
 }
@@ -44,6 +48,16 @@ false
 load(a//b/m.xml):   warning: DOMDocument::load(): I/O warning : failed to load "DIR/a/b/m.xml"
 false
 load(nope/../f.xml): true
+load(ab:c/../m.xml):   warning: DOMDocument::load(): I/O warning : failed to load "ab:c/../m.xml"
+false
+load(a1.x-y:z/./m.xml):   warning: DOMDocument::load(): I/O warning : failed to load "a1.x-y:z/./m.xml"
+false
+load(9a:z/../m.xml):   warning: DOMDocument::load(): I/O warning : failed to load "DIR/m.xml"
+false
+load(a+b:z/../m.xml):   warning: DOMDocument::load(): I/O warning : failed to load "DIR/m.xml"
+false
+load(file:/nowhere/q/../m.xml):   warning: DOMDocument::load(): I/O warning : failed to load "file:/nowhere/q/../m.xml"
+false
 schema:   warning: DOMDocument::schemaValidate(): I/O warning : failed to load "DIR/missing.xsd"
   warning: DOMDocument::schemaValidate(): Failed to locate the main schema resource at 'DIR/missing.xsd'.
   warning: DOMDocument::schemaValidate(): Invalid Schema

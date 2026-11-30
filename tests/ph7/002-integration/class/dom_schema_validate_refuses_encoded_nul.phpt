@@ -24,7 +24,8 @@ set_error_handler(function ($no, $str) use ($dir, $real) {
     // libxml 2.13 reworded its loader's warning ("failed to load external entity
     // \"X\"" became "failed to load \"X\": <reason>"); php prints its own build's
     $str = preg_replace('/failed to load (?:external entity )?("[^"]*")(?:: No such file or directory)?/', 'failed to load $1', $str);
-    echo "  warning: ", str_replace([$real, $dir], 'DIR', $str), "\n";
+    // (on Windows php names the resolved path with its backslashes)
+    echo "  warning: ", str_replace('\\', '/', str_replace([$real, $dir], 'DIR', $str)), "\n";
     return true;
 });
 $d = new DOMDocument;
