@@ -9023,9 +9023,10 @@ static xmlChar * DomFileUri(const xmlChar *zName)
  * php's expand_filepath() names a path that is not there LEXICALLY: an empty
  * or `.` segment goes, and `..` takes the segment before it (never the root).
  * Only an absolute path is rewritten: '/'-rooted here, and on Windows one
- * rooted at a drive (`C:\`), where either slash separates and the name is
- * written back with php's `\`. (A UNC name is left alone: php also resolves
- * the share there, and writes its host in capitals.)
+ * rooted at a drive (`C:\`) or a UNC share (`\\host\share\`), where either
+ * slash separates and the name is written back with php's `\` -- and, as
+ * virtual_file_ex() writes it, with the drive letter, the host and the share
+ * in capitals. The root is never climbed out of.
  */
 static void DomPathLexical(SyBlob *pPath)
 {
@@ -9035,9 +9036,26 @@ static void DomPathLexical(SyBlob *pPath)
 #if defined(__WINNT__) || defined(_WIN32)
 	const char cSep = '\\';
 #define DOM_LEX_SEP(C) ((C) == '/' || (C) == '\\')
+	int bUnc = 0;
 	if( n >= 3 && z[1] == ':' && DOM_LEX_SEP(z[2])
 	 && ((z[0] >= 'A' && z[0] <= 'Z') || (z[0] >= 'a' && z[0] <= 'z')) ){
 		nRoot = 2;                 /* `C:` -- the root separator follows */
+	}else if( n >= 3 && DOM_LEX_SEP(z[0]) && DOM_LEX_SEP(z[1]) && !DOM_LEX_SEP(z[2]) ){
+		/* `\\host\share`: two names that are the root, never resolved */
+		int nPart = 0;
+		nRoot = 2;
+		while( nPart < 2 ){
+			while( nRoot < n && !DOM_LEX_SEP(z[nRoot]) ){
+				nRoot++;
+			}
+			if( ++nPart < 2 ){
+				if( nRoot >= n ){
+					break;
+				}
+				nRoot++;           /* the separator between host and share */
+			}
+		}
+		bUnc = 1;
 	}else{
 		return;
 	}
@@ -9054,8 +9072,18 @@ static void DomPathLexical(SyBlob *pPath)
 		return;
 	}
 	for( i = 0 ; i < nRoot ; ++i ){
-		zOut[nOut++] = DOM_LEX_SEP(z[i]) ? cSep : z[i];
+		int c = (unsigned char)z[i];
+		zOut[nOut++] = DOM_LEX_SEP(c) ? cSep : (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : (char)c;
 	}
+#if defined(__WINNT__) || defined(_WIN32)
+	if( bUnc && nRoot >= n ){
+		/* nothing past the share: php writes the root as it stands */
+		SyBlobReset(pPath);
+		SyBlobAppend(pPath,zOut,nOut);
+		SyMemBackendFree(SyBlobGetAllocator(pPath),zOut);
+		return;
+	}
+#endif
 	while( i < n ){
 		sxu32 iSeg,nSeg;
 		while( i < n && DOM_LEX_SEP(z[i]) ){
@@ -9112,6 +9140,7 @@ static void DomAbsPath(ph7_context *pCtx,const char *zFile,SyBlob *pOut)
 		SyBlob sFull,sPre;
 		const char *zFull;
 		sxu32 nFull,i,nTail = 0;
+		int bUnc;
 		SyBlobInit(&sFull,&pCtx->pVm->sAllocator);
 		SyBlobInit(&sPre,&pCtx->pVm->sAllocator);
 		if( !bAbs ){
@@ -9124,7 +9153,15 @@ static void DomAbsPath(ph7_context *pCtx,const char *zFile,SyBlob *pOut)
 		SyBlobNullAppend(&sFull);
 		zFull = (const char *)SyBlobData(&sFull);
 		nFull = (sxu32)SyStrlen(zFull);
-		for( i = nFull ; i > 1 && pVfs && pVfs->xRealpath ; --i ){
+#if defined(__WINNT__) || defined(_WIN32)
+		/* A UNC name's prefixes are no paths to resolve one by one: `\` alone
+		 * would answer the current drive's root. php names it lexically. */
+		bUnc = nFull >= 2 && (zFull[0] == '/' || zFull[0] == '\\')
+			&& (zFull[1] == '/' || zFull[1] == '\\');
+#else
+		bUnc = 0;
+#endif
+		for( i = nFull ; i > 1 && !bUnc && pVfs && pVfs->xRealpath ; --i ){
 			if( (zFull[i-1] != '/' && zFull[i-1] != '\\') || zFull[i-2] == ':' ){
 				continue;
 			}
