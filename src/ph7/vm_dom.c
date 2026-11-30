@@ -9592,12 +9592,48 @@ struct dom_ns_fix {
 	xmlNsPtr pAsideAfter;
 	dom_ns_fix *pNext;
 };
+/* The element a node is WRITTEN under: its parent, except that a node of a
+ * template's content is written inside the template, whose content fragment
+ * is its parent here. Every scope question the save asks climbs this way, so
+ * a template dumped alone still sees the bindings its content inherits. */
+static xmlNodePtr DomSerParent(xmlNodePtr pNode)
+{
+	xmlNodePtr pUp = pNode->parent;
+	if( pUp && pUp->type == XML_DOCUMENT_FRAG_NODE && pUp->parent
+	 && DomTemplateContent(pUp->parent) == pUp ){
+		return pUp->parent;
+	}
+	return pUp;
+}
+/* Document-order successor within pRoot's subtree, over what the serializer
+ * writes: a template's CONTENT and never its own children, and an entity
+ * reference as a leaf (DomWalkNext says why). */
+static xmlNodePtr DomSerWalkNext(xmlNodePtr pCur,xmlNodePtr pRoot)
+{
+	xmlNodePtr pKid = pCur->children;
+	if( DomIsTemplate(pCur) ){
+		xmlNodePtr pFrag = DomTemplateContent(pCur);
+		pKid = pFrag ? pFrag->children : 0;
+	}else if( pCur->type == XML_ENTITY_REF_NODE ){
+		pKid = 0;
+	}
+	if( pKid ){
+		return pKid;
+	}
+	while( pCur && pCur != pRoot ){
+		if( pCur->next ){
+			return pCur->next;
+		}
+		pCur = DomSerParent(pCur);
+	}
+	return 0;
+}
 /* A declaration of zPrefix in scope at pElem, looking no further out than
  * pStop (0 = as far as the tree goes). A prefix of 0 asks for the default. */
 static xmlNsPtr DomNsScopePrefix(xmlNodePtr pElem,xmlNodePtr pStop,const xmlChar *zPrefix)
 {
 	xmlNodePtr pCur;
-	for( pCur = pElem ; pCur && pCur->type == XML_ELEMENT_NODE ; pCur = pCur->parent ){
+	for( pCur = pElem ; pCur && pCur->type == XML_ELEMENT_NODE ; pCur = DomSerParent(pCur) ){
 		xmlNsPtr pNs;
 		for( pNs = pCur->nsDef ; pNs ; pNs = pNs->next ){
 			if( zPrefix == 0 ? pNs->prefix == 0
@@ -9616,7 +9652,7 @@ static xmlNsPtr DomNsScopePrefix(xmlNodePtr pElem,xmlNodePtr pStop,const xmlChar
 static xmlNsPtr DomNsScopeHref(xmlNodePtr pElem,xmlNodePtr pStop,const xmlChar *zHref)
 {
 	xmlNodePtr pCur;
-	for( pCur = pElem ; pCur && pCur->type == XML_ELEMENT_NODE ; pCur = pCur->parent ){
+	for( pCur = pElem ; pCur && pCur->type == XML_ELEMENT_NODE ; pCur = DomSerParent(pCur) ){
 		xmlNsPtr pNs;
 		for( pNs = pCur->nsDef ; pNs ; pNs = pNs->next ){
 			if( pNs->prefix != 0 && pNs->href != 0 && xmlStrEqual(pNs->href,zHref) ){
@@ -9633,7 +9669,7 @@ static xmlNsPtr DomNsScopeHref(xmlNodePtr pElem,xmlNodePtr pStop,const xmlChar *
 static xmlNsPtr DomNsScopeHrefLive(xmlNodePtr pElem,xmlNodePtr pStop,const xmlChar *zHref)
 {
 	xmlNodePtr pCur;
-	for( pCur = pElem ; pCur && pCur->type == XML_ELEMENT_NODE ; pCur = pCur->parent ){
+	for( pCur = pElem ; pCur && pCur->type == XML_ELEMENT_NODE ; pCur = DomSerParent(pCur) ){
 		xmlNsPtr pNs;
 		for( pNs = pCur->nsDef ; pNs ; pNs = pNs->next ){
 			if( pNs->prefix != 0 && pNs->href != 0 && xmlStrEqual(pNs->href,zHref)
@@ -9691,7 +9727,7 @@ static int DomNsFixElem(dom_ns_fix **ppFix,xmlNodePtr pElem,xmlNsPtr pUse,xmlNsP
 static xmlNsPtr DomNsMapPrefix(xmlNodePtr pElem,xmlNodePtr pStop,const xmlChar *zPrefix)
 {
 	xmlNodePtr pCur;
-	for( pCur = pElem ; pCur && pCur->type == XML_ELEMENT_NODE ; pCur = pCur->parent ){
+	for( pCur = pElem ; pCur && pCur->type == XML_ELEMENT_NODE ; pCur = DomSerParent(pCur) ){
 		xmlNsPtr pNs;
 		for( pNs = pCur->nsDef ; pNs ; pNs = pNs->next ){
 			if( pCur == pElem && !DomNsIsSpelt(pNs) ){
@@ -9722,7 +9758,7 @@ static xmlNsPtr DomNsMapPreferred(xmlNodePtr pElem,xmlNodePtr pStop,const xmlCha
 			return pOwn;
 		}
 	}
-	for( pCur = pElem ; pCur && pCur->type == XML_ELEMENT_NODE ; pCur = pCur->parent ){
+	for( pCur = pElem ; pCur && pCur->type == XML_ELEMENT_NODE ; pCur = DomSerParent(pCur) ){
 		xmlNsPtr pNs;
 		for( pNs = pCur->nsDef ; pNs ; pNs = pNs->next ){
 			if( pCur == pElem && !DomNsIsSpelt(pNs) ){
@@ -9747,8 +9783,9 @@ static int DomNsSaveElemBinding(xmlNodePtr pCur,xmlNodePtr pStop,xmlNsPtr pOwn,
 	xmlNsPtr pUse,pMint;
 	/* 11: the default the parent leaves in force IS this namespace -- the
 	 * element is written by its local name, whatever prefix it carries. */
-	xmlNsPtr pDef = (pCur != pStop && pCur->parent && pCur->parent->type == XML_ELEMENT_NODE)
-		? DomNsScopePrefix(pCur->parent,pStop,0) : 0;
+	xmlNodePtr pUp = DomSerParent(pCur);
+	xmlNsPtr pDef = (pCur != pStop && pUp && pUp->type == XML_ELEMENT_NODE)
+		? DomNsScopePrefix(pUp,pStop,0) : 0;
 	if( pDef && pDef->href && pDef->href[0] && xmlStrEqual(pDef->href,pOwn->href)
 	 && DomNsScopePrefix(pCur,pCur,0) == 0 ){
 		return pDef != pOwn ? DomNsFixElem(ppFix,pCur,pDef,0) : 0;
@@ -10027,23 +10064,12 @@ static int DomNsSaveReconcile(xmlNodePtr pRoot,xmlNodePtr pStop,dom_ns_fix **ppF
 				pAttr->ns = pUse;
 			}
 		}
-		/* Iterative: a document deep enough to matter must not cost stack. And
-		 * an entity reference is a LEAF here, for the reason DomWalkNext states:
-		 * its `children` is the declaration in the DTD, so descending leaves the
-		 * subtree and rings for ever. Nothing is lost by stopping -- the
-		 * replacement content carries no binding of this tree's, and the
-		 * serializer writes the reference by name rather than its content. */
-		if( pCur->children && pCur->type != XML_ENTITY_REF_NODE ){
-			pCur = pCur->children;
-			continue;
-		}
-		while( pCur != pRoot && pCur->next == 0 ){
-			pCur = pCur->parent;
-		}
-		if( pCur == pRoot ){
-			break;
-		}
-		pCur = pCur->next;
+		/* Iterative: a document deep enough to matter must not cost stack. It
+		 * visits what the serializer writes -- a template's content, not its
+		 * children -- and an entity reference is a LEAF, for the reason
+		 * DomWalkNext states: nothing is lost by stopping, the serializer
+		 * writes the reference by name rather than its content. */
+		pCur = DomSerWalkNext(pCur,pRoot);
 	}
 	return 0;
 }
@@ -10283,7 +10309,7 @@ static int DomXmlSerDecl(dom_xml_ser *p,xmlNodePtr pElem,xmlNsPtr pNs)
 {
 	if( pNs->prefix && pElem != p->pRoot ){
 		xmlNodePtr pUp;
-		for( pUp = pElem->parent ; pUp && pUp->type == XML_ELEMENT_NODE ; pUp = pUp->parent ){
+		for( pUp = DomSerParent(pElem) ; pUp && pUp->type == XML_ELEMENT_NODE ; pUp = DomSerParent(pUp) ){
 			xmlNsPtr pHave;
 			for( pHave = pUp->nsDef ; pHave ; pHave = pHave->next ){
 				if( pHave->prefix && xmlStrEqual(pHave->prefix,pNs->prefix)
