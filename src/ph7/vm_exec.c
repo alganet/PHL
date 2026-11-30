@@ -3090,7 +3090,10 @@ case PH7_OP_DONE:
 				PH7_MemObjRelease(pTos);
 				pTos--;
 			}
-			goto Exception;
+			/* ...raised AT the return statement, so inside the try that encloses
+			 * it: its catch has already run in place and the body resumes at the
+			 * landing it recorded, as after any throw from mid-statement */
+			PH7_THROW_ROUTE_MIDEXPR(rc)
 		}
 		/* Don't enforce twice if the function loops through multiple
 		 * OP_DONEs (it shouldn't — compilers emit one terminal DONE — but
