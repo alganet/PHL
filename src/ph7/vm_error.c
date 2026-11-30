@@ -9763,6 +9763,38 @@ static sxu32 VmThrowFloor(ph7_vm *pVm)
 	return pVm->nThrowFence > 0 ? pVm->nThrowFence - 1 : 0;
 }
 /*
+ * The walk a frame is stepping right now (pBusyWalk) whose OWN Iterator method
+ * threw: its step stays for the instruction that is still mid-call, but php has
+ * freed the loop's iterator by the time a catch runs, so the step lets go of it
+ * here (PH7_4EACH_STEP_LETGO; the instruction's teardown then skips it). A
+ * Generator is excluded: it is the body running, and its finally already ran on
+ * the way out. Runs under the caller's throw fence; answers the exception the
+ * iterator's destructor threw (one reference), or 0.
+ */
+static ph7_class_instance * VmLetGoBusyIterator(ph7_vm *pVm,VmFrame *pFrame)
+{
+	ph7_foreach_step *pStep;
+	for( pStep = pFrame->pForeachSteps ; pStep ; pStep = pStep->pNextFrameStep ){
+		ph7_class_instance *pIt;
+		if( pFrame->pBusyWalk == 0 || pStep->pInfo != pFrame->pBusyWalk ){
+			continue;
+		}
+		pIt = pStep->xIter.pThis;
+		if( (pStep->iFlags & PH7_4EACH_STEP_ITERATOR) && !(pStep->iFlags & PH7_4EACH_STEP_LETGO)
+		 && pIt && !(pVm->pGeneratorClass && pIt->pClass == pVm->pGeneratorClass) ){
+			ph7_class_instance *pNew;
+			pStep->iFlags |= PH7_4EACH_STEP_LETGO;
+			pStep->xIter.pThis = 0;   /* nothing may read it once it is gone */
+			PH7_ClassInstanceUnref(pIt);
+			pNew = pVm->pFencedExc;
+			pVm->pFencedExc = 0;
+			return pNew;
+		}
+		break;   /* the newest step of the busy loop is the one mid-call */
+	}
+	return 0;
+}
+/*
  * php unwinds to the handler's frame BEFORE it runs the handler: every activation
  * the throw leaves -- from the throw site out to the frame owning the try that
  * takes it -- frees its locals on the way (destructors run, a foreach's iterator
@@ -9803,6 +9835,14 @@ static ph7_class_instance * VmUnwindDropTo(ph7_vm *pVm,VmFrame *pOwner)
 		pVm->pFencedExc = 0;
 		pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
 		VmReleaseFrameSuspendedGenSteps(&(*pVm),pUf);
+		pT = VmLetGoBusyIterator(&(*pVm),pUf);
+		if( pT ){
+			if( pNewest ){
+				VmExceptionLinkPrevious(pT,pNewest);
+				PH7_ClassInstanceUnref(pNewest);
+			}
+			pNewest = pT;
+		}
 		pT = pVm->pFencedExc;
 		pVm->nThrowFence = nFenceIn;
 		pVm->pFencedExc = pExcIn;
@@ -9862,15 +9902,12 @@ static ph7_class_instance * VmEndTryWalks(ph7_vm *pVm,ph7_exception *pExc)
 			}
 		}
 	}
-	if( pOldest == 0 ){
-		return 0;
-	}
 	nFenceIn = pVm->nThrowFence;
 	pExcIn = pVm->pFencedExc;
 	pVm->pFencedExc = 0;
 	pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
-	ppLink = &pFrame->pForeachSteps;
-	for(;;){
+	ppLink = pOldest ? &pFrame->pForeachSteps : 0;
+	while( ppLink ){
 		ph7_foreach_step *pHead = *ppLink;
 		int bLast;
 		if( pHead == 0 ){
@@ -9908,6 +9945,22 @@ static ph7_class_instance * VmEndTryWalks(ph7_vm *pVm,ph7_exception *pExc)
 				PH7_ClassInstanceUnref(pThrown);
 			}
 			pThrown = pNew;
+		}
+	}
+	/* ...and then the walk whose OWN Iterator method threw, when it is one of
+	 * this try's loops */
+	if( pFrame->pBusyWalk ){
+		sxu32 i;
+		for( i = 0 ; i < nInfo && aInfo[i] != pFrame->pBusyWalk ; ++i ){}
+		if( i < nInfo ){
+			ph7_class_instance *pNew = VmLetGoBusyIterator(&(*pVm),pFrame);
+			if( pNew ){
+				if( pThrown ){
+					VmExceptionLinkPrevious(pNew,pThrown);
+					PH7_ClassInstanceUnref(pThrown);
+				}
+				pThrown = pNew;
+			}
 		}
 	}
 	pVm->nThrowFence = nFenceIn;

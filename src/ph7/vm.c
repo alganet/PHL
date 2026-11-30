@@ -11335,9 +11335,14 @@ PH7_PRIVATE void VmForeachStepAbandon(ph7_vm *pVm,ph7_foreach_info *pInfo,ph7_fo
 	if( pStep->pOwner ){
 		PH7_ClassInstanceUnref(pStep->pOwner);
 	}
+	if( pStep->iFlags & PH7_4EACH_STEP_LETGO ){
+		pThis = 0;   /* already let go before the catch ran */
+	}
 	VmForeachStepUnlink(pInfo,pStep);
 	SyMemBackendPoolFree(&pVm->sAllocator,pStep);
-	PH7_ClassInstanceUnref(pThis);
+	if( pThis ){
+		PH7_ClassInstanceUnref(pThis);
+	}
 }
 /*
  * Release ONE foreach step of any kind — the single door OP_FOREACH_INIT uses to
@@ -11361,7 +11366,8 @@ PH7_PRIVATE void VmForeachStepRelease(ph7_vm *pVm,ph7_foreach_info *pInfo,ph7_fo
 	}
 	/* Object-shaped step (plain attribute walk or the Iterator protocol): both
 	 * retain xIter.pThis, and only the plain one holds a registered cursor. */
-	pThis = (pStep->iFlags & (PH7_4EACH_STEP_OBJECT|PH7_4EACH_STEP_ITERATOR))
+	pThis = ((pStep->iFlags & (PH7_4EACH_STEP_OBJECT|PH7_4EACH_STEP_ITERATOR))
+	         && !(pStep->iFlags & PH7_4EACH_STEP_LETGO))
 		? pStep->xIter.pThis : 0;
 	if( pStep->iFlags & PH7_4EACH_STEP_OBJECT ){
 		PH7_ClassInstanceIterClose(pStep->xIter.pThis,&pStep->sAttrIter);

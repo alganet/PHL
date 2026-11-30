@@ -1059,6 +1059,10 @@ struct ph7_foreach_step
 #define PH7_4EACH_STEP_BYPOS    0x800 /* A plain by-value foreach, which reads its elements only
                                        * through PH7_HashmapStepNext: it may walk a list by
                                        * position without turning it into nodes */
+#define PH7_4EACH_STEP_LETGO    0x1000 /* An Iterator step whose own method threw: its hold on the
+                                       * iterator was dropped before the catch ran, as php frees the
+                                       * loop's iterator on the way out (VmEndTryWalks); the step
+                                       * itself is left for its instruction to tear down */
 #define PH7_4EACH_STEP_VALSRC   0x200 /* The subject is a VALUE even if it was read out of a slot (a
                                        * `?->` chain, which php reads as an expression): a by-reference
                                        * walk aliases a copy, never the slot it came from */
