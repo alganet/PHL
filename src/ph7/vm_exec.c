@@ -7011,6 +7011,9 @@ case PH7_OP_END_FINALLY: {
 	if( eKind == PH7_FA_FALLTHROUGH ){
 		pc = (sxi32)(sAct.iNextPc ? sAct.iNextPc : pExc->iEndCatchPc) - 1;
 		break;
+	}else if( eKind == PH7_FA_DRAIN ){
+		/* The finally VmDrainFinally entered on its own: that run ends here. */
+		goto Done;
 	}else if( eKind == PH7_FA_JMP ){
 		/* break/continue: run the remaining crossed finallys, then take the jump. */
 		sxu32 iFpc = 0;

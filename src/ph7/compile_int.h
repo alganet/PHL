@@ -324,6 +324,7 @@ PH7_PRIVATE void GenStateEmitTick(ph7_gen_state *pGen);
 PH7_PRIVATE sxi32 GenStateNewJumpFixup(GenBlock *pBlock,sxi32 nJumpType,sxu32 nInstrIdx);
 PH7_PRIVATE VmInstr * GenStateFixupInstr(const JumpFixup *pFix);
 PH7_PRIVATE int GenStateInlineTryCatch(ph7_gen_state *pGen);
+PH7_PRIVATE int GenStateInInlineTry(ph7_gen_state *pGen,int *pbDetached);
 PH7_PRIVATE int GenStateJumpScope(ph7_gen_state *pGen,sxu32 nFrom,sxu32 nTo,int bEmitPops,
 	GenJumpScope *pScope);
 PH7_PRIVATE sxi32 GenStateScopeJumpOp(const GenJumpScope *pCross,sxi32 *piP1);

@@ -4554,6 +4554,7 @@ struct ph7_exception
 #define PH7_FA_RETHROW     1  /* Re-raise pExc after the finally runs */
 #define PH7_FA_RETURN      2  /* Return sRet from pTargetBody after the finally chain */
 #define PH7_FA_JMP         3  /* Break/continue: resume at iNextPc after the finally chain */
+#define PH7_FA_DRAIN       4  /* VmDrainFinally ran this finally on its own: end that run */
 typedef struct VmFinallyAction VmFinallyAction;
 struct VmFinallyAction
 {

@@ -7494,6 +7494,8 @@ static sxi32 PH7_CompileTryInline(ph7_gen_state *pGen, ph7_exception *pException
 	SySet aCatchJmp;         /* instruction indices of each catch-end JMP, to fix later */
 	sxi32 rc;
 	SySetInit(&aCatchJmp,&pGen->pVm->sAllocator,sizeof(sxu32));
+	/* Marked first: GenStateEnterBlock classifies the try's scopes by it */
+	pException->iInlined = 1;
 	/* Try block (pUserData=pException so break/continue emit POP_EXCEPTION; passed at
 	 * ENTRY so GenStateEnterBlock can classify the scope with it) */
 	rc = GenStateEnterBlock(&(*pGen),GEN_BLOCK_EXCEPTION,PH7_VmInstrLength(pGen->pVm),
@@ -7585,7 +7587,6 @@ static sxi32 PH7_CompileTryInline(ph7_gen_state *pGen, ph7_exception *pException
 		pException->iHasFinally = 1;
 	}
 	pException->iEndCatchPc = PH7_VmInstrLength(pGen->pVm);
-	pException->iInlined = 1;
 	/* Fix the normal-completion + catch-end jumps to finally (if any) else end */
 	{
 		sxu32 iTarget = pException->iHasFinally ? pException->iFinallyPc : pException->iEndCatchPc;
@@ -7849,10 +7850,17 @@ static int GenStateTryCatchHasLabel(ph7_gen_state *pGen)
 			}
 		}
 	}
-	/* Not with a `finally`: outside a generator the inline layout's return
-	 * still drains a finally as a detached one, which this try would not have */
-	return bLabel && !(p < pEnd && (p->nType & PH7_TK_KEYWORD)
-		&& SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_FINALLY);
+	/* A `finally` is fine too: a return leaving the try is OP_DONE, whose drain
+	 * runs an inline finally from the owning bytecode (VmDrainFinally) */
+	if( bLabel && p < pEnd && (p->nType & PH7_TK_KEYWORD)
+	 && SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_FINALLY ){
+		/* With a `finally`, not inside a DETACHED catch body: a return there parks
+		 * its value for the enclosing body, and the inline finally chain would not */
+		int bDetached;
+		(void)GenStateInInlineTry(pGen,&bDetached);
+		return !bDetached;
+	}
+	return bLabel;
 }
 /*
  * Compile a 'try' block.
@@ -7890,8 +7898,10 @@ PH7_PRIVATE sxi32 PH7_CompileTry(ph7_gen_state *pGen)
 	 * below — deliberately, not pending migration: it is the proven one, and inlining was
 	 * scoped to generators so no other code path changed. `bInlineTryCatch` is 1 since the
 	 * inline VM handlers landed, so `bInGenerator` is what actually selects here. */
-	if( (pGen->bInGenerator || GenStateTryCatchHasLabel(pGen)) && pGen->pVm->bInlineTryCatch ){
-		/* ...and wherever a catch body declares a label, which a goto may enter */
+	if( (pGen->bInGenerator || GenStateTryCatchHasLabel(pGen) || GenStateInInlineTry(pGen,0))
+	 && pGen->pVm->bInlineTryCatch ){
+		/* ...and wherever a catch body declares a label, which a goto may enter --
+		 * and inside such a try, so no detached try sits under an inline one */
 		return PH7_CompileTryInline(&(*pGen),pException);
 	}
 	/* Create the try block */

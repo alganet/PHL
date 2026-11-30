@@ -2936,6 +2936,46 @@ PH7_PRIVATE ph7_exception * VmExcLive(ph7_vm *pVm,ph7_exception *pCompiled)
 	}
 	return 0;
 }
+static sxi32 VmDrainInlineFinally(ph7_vm *pVm,ph7_exception *pExc)
+{
+	VmFinallyAction sAct;
+	sxu32 nAct = SySetUsed(&pVm->aFinallyAction);
+	sxu32 nInstr = pExc->iEndCatchPc > pExc->iFinallyPc ? pExc->iEndCatchPc - pExc->iFinallyPc : 1;
+	ph7_value *pStack;
+	sxu32 nCap;
+	sxi32 rc;
+	pExc->iFinallyDone = 1;
+	SyZero(&sAct,sizeof(sAct));
+	sAct.eKind = PH7_FA_DRAIN;
+	PH7_MemObjInit(pVm,&sAct.sRet);
+	if( SySetPut(&pVm->aFinallyAction,(const void *)&sAct) != SXRET_OK ){
+		return SXERR_MEM;
+	}
+	pStack = VmNewOperandStack(&(*pVm),nInstr);
+	if( pStack == 0 ){
+		SySetTruncate(&pVm->aFinallyAction,nAct);
+		return SXERR_MEM;
+	}
+	nCap = nInstr + VM_STACK_GUARD;
+	/* bReturnPropagates: a `return` written in the finally parks on the body
+	 * frame, exactly as one in a detached finally does */
+	rc = VmByteCodeExec(&(*pVm),(VmInstr *)pExc->pOwnerInstr,pStack,-1,0,0,FALSE,
+		pExc->iFinallyPc,0,TRUE,0,&pStack,&nCap,nCap);
+	SyMemBackendFree(&pVm->sAllocator,pStack);
+	if( SySetUsed(&pVm->aFinallyAction) > nAct ){
+		/* ...ended some other way (a throw): the DRAIN record is still ours */
+		VmFinallyAction *aA = (VmFinallyAction *)SySetBasePtr(&pVm->aFinallyAction);
+		sxu32 i;
+		for( i = nAct ; i < SySetUsed(&pVm->aFinallyAction) ; ++i ){
+			if( aA[i].pExc ){
+				PH7_ClassInstanceUnref(aA[i].pExc);
+			}
+			PH7_MemObjRelease(&aA[i].sRet);
+		}
+		SySetTruncate(&pVm->aFinallyAction,nAct);
+	}
+	return rc;
+}
 PH7_PRIVATE sxi32 VmDrainFinally(ph7_vm *pVm, sxu32 nExceptionBase)
 {
 	sxu32 nUsed;
@@ -2945,6 +2985,24 @@ PH7_PRIVATE sxi32 VmDrainFinally(ph7_vm *pVm, sxu32 nExceptionBase)
 		ph7_exception *pExc = apExc[nUsed - 1];
 		(void)SySetPop(&pVm->aException);
 		pExc->pFrame = 0;
+		if( pExc->iInlined && pExc->iHasFinally && !pExc->iFinallyDone && pExc->pOwnerInstr ){
+			/* An INLINE try -- a plain function's, compiled that way because a goto
+			 * may land in one of its catch bodies -- left by a `return` (OP_DONE
+			 * drains here, after the type check and the by-reference binding). Its
+			 * finally is no mini-program: run the owning bytecode from the finally's
+			 * first instruction to its OP_END_FINALLY, which a DRAIN action ends.
+			 * The try's transparent frame stays for OP_END_FINALLY to leave. */
+			sxi32 rcF;
+			rcF = VmDrainInlineFinally(&(*pVm),pExc);
+			VmExcRelease(&(*pVm),pExc);
+			if( rcF == SXERR_ABORT || rcF == PH7_ABORT ){
+				return SXERR_ABORT;
+			}
+			if( rcF == PH7_EXCEPTION ){
+				rcOut = PH7_EXCEPTION;
+			}
+			continue;
+		}
 		/* Leave the try's exception frame — but only a genuine one. For a RESUMED
 		 * generator/fiber body the handler was restored from the parked ctx and its
 		 * exception frame was discarded at suspend, so pVm->pFrame is the coroutine

@@ -174,7 +174,9 @@ PH7_PRIVATE sxi32 GenStateEnterBlock(
 		}else{
 			/* A try. pUserData is its ph7_exception, which every try-block site passes at
 			 * ENTRY precisely so this can classify it. */
-			sScope.iKind = GenStateInlineTryCatch(pGen) ? GEN_SCOPE_TRY_INLINE : GEN_SCOPE_TRY;
+			sScope.iKind = (GenStateInlineTryCatch(pGen)
+				|| (pUserData && ((ph7_exception *)pUserData)->iInlined))
+				? GEN_SCOPE_TRY_INLINE : GEN_SCOPE_TRY;
 		}
 		if( SySetPut(&pGen->aScope,(const void *)&sScope) == SXRET_OK ){
 			pBlock->nScopeId = SySetUsed(&pGen->aScope);
@@ -344,6 +346,39 @@ PH7_PRIVATE sxi32 GenStateNewJumpFixup(GenBlock *pBlock,sxi32 nJumpType,sxu32 nI
 PH7_PRIVATE int GenStateInlineTryCatch(ph7_gen_state *pGen)
 {
 	return pGen->bInGenerator && pGen->pVm->bInlineTryCatch;
+}
+/*
+ * Outside a generator a try compiles inline only where a goto may land in one of
+ * its catch bodies (see GenStateTryCatchHasLabel), and then so does every try
+ * nested in it, so that no detached try ever sits under an inline one in the
+ * same bytecode. Answers 1 when the code being compiled sits in such a try (its
+ * body or a catch) with no DETACHED catch body anywhere above; *pbDetached, when
+ * given, says whether a detached body is above at all -- a try with a finally is
+ * not inlined there, since a return in a detached body parks its value rather
+ * than reaching the OP_DONE whose drain runs an inline finally.
+ */
+PH7_PRIVATE int GenStateInInlineTry(ph7_gen_state *pGen,int *pbDetached)
+{
+	GenScope *aScope = (GenScope *)SySetBasePtr(&pGen->aScope);
+	sxu32 nUsed = SySetUsed(&pGen->aScope);
+	sxu32 nCur = pGen->nCurScopeId;
+	int bInline = 0;
+	if( pbDetached ){
+		*pbDetached = 0;
+	}
+	while( nCur != 0 && nCur <= nUsed ){
+		if( aScope[nCur - 1].iKind == GEN_SCOPE_DETACHED ){
+			if( pbDetached ){
+				*pbDetached = 1;
+			}
+			return 0;
+		}
+		if( aScope[nCur - 1].iKind == GEN_SCOPE_TRY_INLINE ){
+			bInline = 1;
+		}
+		nCur = aScope[nCur - 1].nParent;
+	}
+	return bInline;
 }
 /*
  * Walk the scope chain from nFrom (where a jump is) out to nTo (where it lands) and
