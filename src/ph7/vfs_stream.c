@@ -11770,14 +11770,20 @@ static int NetPton6(const char *zIn,int nLen,unsigned char *aOut)
 		/* Slide everything written after the `::` to the end; what it steps
 		 * over is already zero. An address that is already full has no room
 		 * for a gap at all. */
-		int nTail = iOut - iGap,i;
-		if( iOut == (int)sizeof(aTmp) ){
+		unsigned char aFull[16];
+		int iShift = (int)sizeof(aFull) - iOut,i;
+		if( iShift <= 0 || iGap > iOut ){
 			return 0;
 		}
-		for( i = 1 ; i <= nTail ; ++i ){
-			aTmp[sizeof(aTmp)-i] = aTmp[iGap + nTail - i];
-			aTmp[iGap + nTail - i] = 0;
+		/* Built position by position into a second buffer: every store is
+		 * one of the sixteen, whatever a compiler concludes about the
+		 * gap's range (gcc's vectorizer once read the in-place slide as a
+		 * 16-byte store past the gap and refused it under -Werror). */
+		for( i = 0 ; i < (int)sizeof(aFull) ; ++i ){
+			aFull[i] = i < iGap ? aTmp[i]
+				: i >= iGap + iShift ? aTmp[i - iShift] : 0;
 		}
+		SyMemcpy(aFull,aTmp,(sxu32)sizeof(aTmp));
 		iOut = (int)sizeof(aTmp);
 	}
 	if( iOut != (int)sizeof(aTmp) ){
