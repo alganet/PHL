@@ -4,7 +4,7 @@ SPDX-License-Identifier: BSD-3-Clause
 --TEST--
 dns_get_record() and the DNS_* constants: every refusal php makes before it asks a resolver
 --SKIPIF--
-<?php if (PHP_OS_FAMILY === 'Windows') echo "skip the DNS record family is not implemented on Windows"; ?>
+<?php if (PHP_OS_FAMILY === 'Windows') echo "skip php's Windows build has no CAA record type: see the _windows twin"; ?>
 --FILE--
 <?php
 // nothing here reaches a resolver: the constants, and every refusal php

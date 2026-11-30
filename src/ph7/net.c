@@ -16,7 +16,16 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable:4201)   /* the SDK header's own nameless union */
+#endif
+#include <windns.h>
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 #pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "dnsapi.lib")
 #else
 #include <sys/types.h>
 #include <sys/socket.h>
@@ -1303,13 +1312,14 @@ PH7_PRIVATE int PH7_builtin_gethostbynamel(ph7_context *pCtx,int nArg,ph7_value 
 	ph7_result_value(pCtx,pArray);
 	return PH7_OK;
 }
-#ifndef __WINNT__
 /*
  * The DNS record family: checkdnsrr()/getmxrr() and their dns_* aliases. php
  * asks the system resolver (res_search: the search domains and options of
  * resolv.conf apply) and reads the raw answer; so does this. Record types are
  * named by their numbers so no BIND compatibility macro is needed (macOS keeps
- * T_MX behind one). Not on Windows, where php asks DnsQuery() instead.
+ * T_MX behind one). On Windows php asks DnsQuery() instead, which answers
+ * parsed records; those are written back as the answer message they came in,
+ * so the one reader below serves both.
  */
 #define PH7_DNS_C_IN    1
 #define PH7_DNS_T_MX   15
@@ -1317,15 +1327,293 @@ PH7_PRIVATE int PH7_builtin_gethostbynamel(ph7_context *pCtx,int nArg,ph7_value 
 static const struct { const char *zName; int iType; } aDnsCheckType[] = {
 	{ "A", 1 }, { "MX", 15 }, { "NS", 2 }, { "SOA", 6 }, { "PTR", 12 },
 	{ "CNAME", 5 }, { "AAAA", 28 }, { "A6", 38 }, { "SRV", 33 }, { "NAPTR", 35 },
-	{ "TXT", 16 }, { "ANY", 255 }, { "CAA", 257 },
+	{ "TXT", 16 }, { "ANY", 255 },
+#ifndef __WINNT__
+	{ "CAA", 257 },   /* (php's Windows build refuses it) */
+#endif
 };
-/* Run one query: the answer's length, or -1 when there is none (NXDOMAIN, no
- * server, a refused name). */
-static int PH7_DnsQuery(const char *zHost,int iType,unsigned char *zAns,int nAns)
+/* Why a query has no answer, as dns_get_record() reports it */
+#define PH7_DNS_ERR_NODATA  0   /* no such name, or no record of that type: skipped */
+#define PH7_DNS_ERR_SERVER  1   /* the server failed */
+#define PH7_DNS_ERR_AGAIN   2   /* a temporary failure */
+#define PH7_DNS_ERR_OTHER   3
+#ifdef __WINNT__
+/* A name, as uncompressed labels; the bytes written, or -1 when it does not fit
+ * or a label is too long. */
+static int PH7_DnsPutName(unsigned char *z,int nAvail,const char *zName)
 {
-	PH7_NetEnsureInit();
-	return res_search(zHost,PH7_DNS_C_IN,iType,zAns,nAns);
+	int n = 0;
+	while( zName && zName[0] ){
+		const char *zDot = zName;
+		int nLabel;
+		while( zDot[0] && zDot[0] != '.' ){
+			zDot++;
+		}
+		nLabel = (int)(zDot - zName);
+		if( nLabel > 63 || n + 1 + nLabel > nAvail ){
+			return -1;
+		}
+		if( nLabel > 0 ){
+			z[n++] = (unsigned char)nLabel;
+			SyMemcpy(zName,&z[n],(sxu32)nLabel);
+			n += nLabel;
+		}
+		zName = zDot[0] ? zDot + 1 : zDot;
+	}
+	if( n + 1 > nAvail ){
+		return -1;
+	}
+	z[n++] = 0;
+	return n;
 }
+static int PH7_DnsPut16(unsigned char *z,int nAvail,unsigned int v)
+{
+	if( nAvail < 2 ){
+		return -1;
+	}
+	z[0] = (unsigned char)(v >> 8);
+	z[1] = (unsigned char)v;
+	return 2;
+}
+static int PH7_DnsPut32(unsigned char *z,int nAvail,unsigned int v)
+{
+	if( nAvail < 4 ){
+		return -1;
+	}
+	z[0] = (unsigned char)(v >> 24);
+	z[1] = (unsigned char)(v >> 16);
+	z[2] = (unsigned char)(v >> 8);
+	z[3] = (unsigned char)v;
+	return 4;
+}
+/* A character-string: its length byte, then at most 255 of its bytes. */
+static int PH7_DnsPutStr(unsigned char *z,int nAvail,const char *zStr)
+{
+	int n = zStr ? (int)SyStrlen(zStr) : 0;
+	if( n > 255 ){
+		n = 255;
+	}
+	if( 1 + n > nAvail ){
+		return -1;
+	}
+	z[0] = (unsigned char)n;
+	if( n > 0 ){
+		SyMemcpy(zStr,&z[1],(sxu32)n);
+	}
+	return 1 + n;
+}
+#define PH7_DNS_PUT(CALL) do{ int _k = (CALL); if( _k < 0 ){ return -1; } n += _k; }while(0)
+/* One record's RDATA, as it travelled; -1 when it does not fit. */
+static int PH7_DnsPutRdata(unsigned char *z,int nAvail,PDNS_RECORDA pRec)
+{
+	int n = 0;
+	DWORD i;
+	switch( pRec->wType ){
+	case DNS_TYPE_A:
+		if( nAvail < 4 ){
+			return -1;
+		}
+		SyMemcpy(&pRec->Data.A.IpAddress,z,4);   /* already in network order */
+		return 4;
+	case DNS_TYPE_AAAA:
+		if( nAvail < 16 ){
+			return -1;
+		}
+		SyMemcpy(&pRec->Data.AAAA.Ip6Address,z,16);
+		return 16;
+	case DNS_TYPE_NS:
+	case DNS_TYPE_CNAME:
+	case DNS_TYPE_PTR:
+		return PH7_DnsPutName(z,nAvail,pRec->Data.PTR.pNameHost);
+	case DNS_TYPE_MX:
+		PH7_DNS_PUT(PH7_DnsPut16(z,nAvail,pRec->Data.MX.wPreference));
+		PH7_DNS_PUT(PH7_DnsPutName(z + n,nAvail - n,pRec->Data.MX.pNameExchange));
+		return n;
+	case DNS_TYPE_SOA:
+		PH7_DNS_PUT(PH7_DnsPutName(z,nAvail,pRec->Data.SOA.pNamePrimaryServer));
+		PH7_DNS_PUT(PH7_DnsPutName(z + n,nAvail - n,pRec->Data.SOA.pNameAdministrator));
+		PH7_DNS_PUT(PH7_DnsPut32(z + n,nAvail - n,pRec->Data.SOA.dwSerialNo));
+		PH7_DNS_PUT(PH7_DnsPut32(z + n,nAvail - n,pRec->Data.SOA.dwRefresh));
+		PH7_DNS_PUT(PH7_DnsPut32(z + n,nAvail - n,pRec->Data.SOA.dwRetry));
+		PH7_DNS_PUT(PH7_DnsPut32(z + n,nAvail - n,pRec->Data.SOA.dwExpire));
+		PH7_DNS_PUT(PH7_DnsPut32(z + n,nAvail - n,pRec->Data.SOA.dwDefaultTtl));
+		return n;
+	case DNS_TYPE_TEXT:
+	case DNS_TYPE_HINFO:
+		for( i = 0 ; i < pRec->Data.TXT.dwStringCount ; ++i ){
+			PH7_DNS_PUT(PH7_DnsPutStr(z + n,nAvail - n,pRec->Data.TXT.pStringArray[i]));
+		}
+		return n;
+	case DNS_TYPE_SRV:
+		PH7_DNS_PUT(PH7_DnsPut16(z,nAvail,pRec->Data.SRV.wPriority));
+		PH7_DNS_PUT(PH7_DnsPut16(z + n,nAvail - n,pRec->Data.SRV.wWeight));
+		PH7_DNS_PUT(PH7_DnsPut16(z + n,nAvail - n,pRec->Data.SRV.wPort));
+		PH7_DNS_PUT(PH7_DnsPutName(z + n,nAvail - n,pRec->Data.SRV.pNameTarget));
+		return n;
+	case DNS_TYPE_NAPTR:
+		PH7_DNS_PUT(PH7_DnsPut16(z,nAvail,pRec->Data.NAPTR.wOrder));
+		PH7_DNS_PUT(PH7_DnsPut16(z + n,nAvail - n,pRec->Data.NAPTR.wPreference));
+		PH7_DNS_PUT(PH7_DnsPutStr(z + n,nAvail - n,pRec->Data.NAPTR.pFlags));
+		PH7_DNS_PUT(PH7_DnsPutStr(z + n,nAvail - n,pRec->Data.NAPTR.pService));
+		PH7_DNS_PUT(PH7_DnsPutStr(z + n,nAvail - n,pRec->Data.NAPTR.pRegularExpression));
+		PH7_DNS_PUT(PH7_DnsPutName(z + n,nAvail - n,pRec->Data.NAPTR.pReplacement));
+		return n;
+	default:
+		/* every type the API does not parse comes as its bytes */
+		if( (int)pRec->Data.Unknown.dwByteCount > nAvail ){
+			return -1;
+		}
+		SyMemcpy(pRec->Data.Unknown.bData,z,pRec->Data.Unknown.dwByteCount);
+		return (int)pRec->Data.Unknown.dwByteCount;
+	}
+}
+/* One resource record: owner, type, class, ttl, then its RDATA behind its
+ * length; -1 when it does not fit. */
+static int PH7_DnsPutRR(unsigned char *z,int nAvail,PDNS_RECORDA pRec)
+{
+	int n = 0,nRd;
+	PH7_DNS_PUT(PH7_DnsPutName(z,nAvail,pRec->pName));
+	PH7_DNS_PUT(PH7_DnsPut16(z + n,nAvail - n,pRec->wType));
+	PH7_DNS_PUT(PH7_DnsPut16(z + n,nAvail - n,PH7_DNS_C_IN));
+	PH7_DNS_PUT(PH7_DnsPut32(z + n,nAvail - n,pRec->dwTtl));
+	if( nAvail - n < 2 ){
+		return -1;
+	}
+	nRd = PH7_DnsPutRdata(z + n + 2,nAvail - n - 2,pRec);
+	if( nRd < 0 ){
+		return -1;
+	}
+	PH7_DnsPut16(z + n,2,(unsigned int)nRd);
+	return n + 2 + nRd;
+}
+/* Run one query: the answer's length, or -1 when there is none (*piErr says
+ * why). DnsQuery_A hands back parsed records; they are written into zAns as the
+ * response message they arrived in -- header, the question, then the answer,
+ * authority and additional sections -- names uncompressed. */
+static int PH7_DnsQuery(const char *zHost,int iType,unsigned char *zAns,int nAns,int *piErr)
+{
+	PDNS_RECORDA pList = 0,pRec;
+	DNS_STATUS iStatus;
+	unsigned int aCount[4] = { 0, 0, 0, 0 };
+	int n = 12,iSection;
+	PH7_NetEnsureInit();
+	*piErr = PH7_DNS_ERR_OTHER;
+	iStatus = DnsQuery_A(zHost,(WORD)iType,DNS_QUERY_STANDARD,0,(PDNS_RECORD *)&pList,0);
+	if( iStatus != 0 ){
+		if( iStatus == DNS_INFO_NO_RECORDS || iStatus == DNS_ERROR_RCODE_NAME_ERROR ){
+			*piErr = PH7_DNS_ERR_NODATA;
+		}
+		if( pList ){
+			DnsRecordListFree(pList,DnsFreeRecordList);
+		}
+		return -1;
+	}
+	if( nAns < 12 ){
+		DnsRecordListFree(pList,DnsFreeRecordList);
+		return -1;
+	}
+	SyZero(zAns,12);
+	zAns[2] = 0x81;     /* a response, recursion desired */
+	zAns[3] = 0x80;     /* recursion available */
+	{
+		int k = PH7_DnsPutName(zAns + n,nAns - n,zHost);
+		if( k < 0 || n + k + 4 > nAns ){
+			DnsRecordListFree(pList,DnsFreeRecordList);
+			return -1;
+		}
+		n += k;
+		PH7_DnsPut16(zAns + n,2,(unsigned int)iType);
+		PH7_DnsPut16(zAns + n + 2,2,PH7_DNS_C_IN);
+		n += 4;
+	}
+	for( iSection = DnsSectionAnswer ; iSection <= DnsSectionAddtional ; ++iSection ){
+		for( pRec = pList ; pRec ; pRec = pRec->pNext ){
+			int k;
+			if( (int)pRec->Flags.S.Section != iSection ){
+				continue;
+			}
+			k = PH7_DnsPutRR(zAns + n,nAns - n,pRec);
+			if( k < 0 ){
+				break;      /* what fits, as a truncated answer reads */
+			}
+			n += k;
+			aCount[iSection]++;
+		}
+	}
+	DnsRecordListFree(pList,DnsFreeRecordList);
+	PH7_DnsPut16(zAns + 4,2,1);
+	PH7_DnsPut16(zAns + 6,2,aCount[DnsSectionAnswer]);
+	PH7_DnsPut16(zAns + 8,2,aCount[DnsSectionAuthority]);
+	PH7_DnsPut16(zAns + 10,2,aCount[DnsSectionAddtional]);
+	return n;
+}
+/* dn_expand() for the messages written above (and a compressed one too): the
+ * name at z as dotted text into zOut, and how many bytes it took at z; -1 when
+ * it runs off the message or does not fit. */
+static int PH7_DnExpand(const unsigned char *zMsg,const unsigned char *zEnd,const unsigned char *z,
+	char *zOut,int nOut)
+{
+	int nUsed = -1,nWritten = 0,nHop = 0;
+	const unsigned char *zAt = z;
+	for(;;){
+		unsigned int nLabel;
+		if( zAt >= zEnd ){
+			return -1;
+		}
+		nLabel = zAt[0];
+		if( (nLabel & 0xC0) == 0xC0 ){
+			if( zAt + 1 >= zEnd || ++nHop > 128 ){
+				return -1;
+			}
+			if( nUsed < 0 ){
+				nUsed = (int)(zAt + 2 - z);
+			}
+			zAt = zMsg + (((nLabel & 0x3F) << 8) | zAt[1]);
+			continue;
+		}
+		if( nLabel == 0 ){
+			if( nUsed < 0 ){
+				nUsed = (int)(zAt + 1 - z);
+			}
+			break;
+		}
+		if( zAt + 1 + nLabel > zEnd || nWritten + (int)nLabel + 2 > nOut ){
+			return -1;
+		}
+		if( nWritten > 0 ){
+			zOut[nWritten++] = '.';
+		}
+		SyMemcpy(zAt + 1,&zOut[nWritten],nLabel);
+		nWritten += (int)nLabel;
+		zAt += 1 + nLabel;
+	}
+	if( nWritten == 0 && nOut > 1 ){
+		zOut[nWritten++] = '.';   /* the root, as DnsQuery spells it (a null MX) */
+	}
+	if( nWritten >= nOut ){
+		return -1;
+	}
+	zOut[nWritten] = 0;
+	return nUsed;
+}
+#define dn_expand PH7_DnExpand
+#else
+/* Run one query: the answer's length, or -1 when there is none (*piErr says
+ * why: NXDOMAIN, no server, a refused name). */
+static int PH7_DnsQuery(const char *zHost,int iType,unsigned char *zAns,int nAns,int *piErr)
+{
+	int n;
+	PH7_NetEnsureInit();
+	n = res_search(zHost,PH7_DNS_C_IN,iType,zAns,nAns);
+	if( n < 0 ){
+		int iErr = h_errno;
+		*piErr = (iErr == NO_DATA || iErr == HOST_NOT_FOUND) ? PH7_DNS_ERR_NODATA
+			: iErr == NO_RECOVERY ? PH7_DNS_ERR_SERVER
+			: iErr == TRY_AGAIN ? PH7_DNS_ERR_AGAIN : PH7_DNS_ERR_OTHER;
+	}
+	return n;
+}
+#endif
 static unsigned int PH7_DnsGet16(const unsigned char *z)
 {
 	return ((unsigned int)z[0] << 8) | (unsigned int)z[1];
@@ -1352,7 +1640,7 @@ static const unsigned char * PH7_DnsAnswers(const unsigned char *zAns,const unsi
  */
 PH7_PRIVATE int PH7_builtin_checkdnsrr(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
-	int nHost = 0,nType = 2,iType = -1;
+	int nHost = 0,nType = 2,iType = -1,iErr;
 	const char *zHost = nArg > 0 ? ph7_value_to_string(apArg[0],&nHost) : "";
 	const char *zType = nArg > 1 ? ph7_value_to_string(apArg[1],&nType) : "MX";
 	unsigned char *zAns;
@@ -1378,7 +1666,7 @@ PH7_PRIVATE int PH7_builtin_checkdnsrr(ph7_context *pCtx,int nArg,ph7_value **ap
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	n = PH7_DnsQuery(zHost,iType,zAns,PH7_DNS_ANSWER);
+	n = PH7_DnsQuery(zHost,iType,zAns,PH7_DNS_ANSWER,&iErr);
 	ph7_result_bool(pCtx,n >= 12 && PH7_DnsGet16(zAns + 6) != 0);
 	SyMemBackendFree(&pCtx->pVm->sAllocator,zAns);
 	return PH7_OK;
@@ -1398,9 +1686,10 @@ PH7_PRIVATE int PH7_builtin_getmxrr(ph7_context *pCtx,int nArg,ph7_value **apArg
 	unsigned char *zAns;
 	const unsigned char *z,*zEnd;
 	unsigned int nAn;
-	int n,nFound = 0;
+	int n,nFound = 0,iErr;
 	char zName[1025];
 	ph7_value sHosts,sWeights;
+#ifndef __WINNT__
 	/* php's zend_try_array_init: both emptied before any work */
 	if( pHosts && !PH7_VmArrayInitArgByRef(pCtx,pHosts) ){
 		return PH7_OK;
@@ -1412,6 +1701,7 @@ PH7_PRIVATE int PH7_builtin_getmxrr(ph7_context *pCtx,int nArg,ph7_value **apArg
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+#endif
 	PH7_MemObjInit(pCtx->pVm,&sHosts);
 	PH7_MemObjInit(pCtx->pVm,&sWeights);
 	PH7_MemObjToHashmap(&sHosts);
@@ -1421,7 +1711,7 @@ PH7_PRIVATE int PH7_builtin_getmxrr(ph7_context *pCtx,int nArg,ph7_value **apArg
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	n = PH7_DnsQuery(zHost,PH7_DNS_T_MX,zAns,PH7_DNS_ANSWER);
+	n = PH7_DnsQuery(zHost,PH7_DNS_T_MX,zAns,PH7_DNS_ANSWER,&iErr);
 	if( n < 12 ){
 		SyMemBackendFree(&pCtx->pVm->sAllocator,zAns);
 		PH7_MemObjRelease(&sHosts);
@@ -1429,6 +1719,17 @@ PH7_PRIVATE int PH7_builtin_getmxrr(ph7_context *pCtx,int nArg,ph7_value **apArg
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+#ifdef __WINNT__
+	/* php's Windows build empties the two arrays only once the query has an
+	 * answer: a name with none leaves them as they were */
+	if( (pHosts && !PH7_VmArrayInitArgByRef(pCtx,pHosts))
+	 || (pWeights && !PH7_VmArrayInitArgByRef(pCtx,pWeights)) ){
+		SyMemBackendFree(&pCtx->pVm->sAllocator,zAns);
+		PH7_MemObjRelease(&sHosts);
+		PH7_MemObjRelease(&sWeights);
+		return PH7_OK;
+	}
+#endif
 	if( n > PH7_DNS_ANSWER ){
 		n = PH7_DNS_ANSWER;   /* a truncated answer: what fits */
 	}
@@ -1485,7 +1786,11 @@ PH7_PRIVATE int PH7_builtin_getmxrr(ph7_context *pCtx,int nArg,ph7_value **apArg
 /* php's DNS_* bits, the order its type-by-type loop asks them in, and the
  * record type each one names. */
 #define PH7_DNS_ANY_BIT 0x10000000
+#ifdef __WINNT__
+#define PH7_DNS_ALL_BITS 0x0F00D833   /* php's Windows build asks no CAA */
+#else
 #define PH7_DNS_ALL_BITS 0x0F00F833
+#endif
 static const struct { int iBit; int iType; } aDnsLoop[] = {
 	{ 0x00000001, 1 },   /* A */
 	{ 0x00000002, 2 },   /* NS */
@@ -1790,7 +2095,7 @@ PH7_PRIVATE int PH7_builtin_dns_get_record(ph7_context *pCtx,int nArg,ph7_value 
 	int bRaw = nArg > 4 ? ph7_value_to_bool(apArg[4]) : 0;
 	ph7_value sOut,sAuth,sAddtl;
 	unsigned char *zAns;
-	int iStep,iLast,bFirst = 1,bStore = 1;
+	int iStep,iLast,bFirst = 1,bStore = 1,iErr;
 	if( pAuth && !PH7_VmArrayInitArgByRef(pCtx,pAuth) ){
 		return PH7_OK;
 	}
@@ -1840,15 +2145,14 @@ PH7_PRIVATE int PH7_builtin_dns_get_record(ph7_context *pCtx,int nArg,ph7_value 
 		if( iFetch == 0 ){
 			continue;
 		}
-		n = PH7_DnsQuery(zHost,iFetch,zAns,PH7_DNS_ANSWER);
+		n = PH7_DnsQuery(zHost,iFetch,zAns,PH7_DNS_ANSWER,&iErr);
 		if( n < 0 ){
-			int iErr = h_errno;
-			if( iErr == NO_DATA || iErr == HOST_NOT_FOUND ){
+			if( iErr == PH7_DNS_ERR_NODATA ){
 				continue;
 			}
 			ph7_context_throw_error(pCtx,PH7_CTX_WARNING,
-				iErr == NO_RECOVERY ? "An unexpected server failure occurred."
-				: (iErr == TRY_AGAIN ? "A temporary server error occurred." : "DNS Query failed"));
+				iErr == PH7_DNS_ERR_SERVER ? "An unexpected server failure occurred."
+				: (iErr == PH7_DNS_ERR_AGAIN ? "A temporary server error occurred." : "DNS Query failed"));
 			SyMemBackendFree(&pVm->sAllocator,zAns);
 			PH7_MemObjRelease(&sOut);
 			PH7_MemObjRelease(&sAuth);
@@ -1929,14 +2233,18 @@ PH7_PRIVATE int PH7_builtin_dns_get_record(ph7_context *pCtx,int nArg,ph7_value 
 	PH7_MemObjRelease(&sOut);
 	return PH7_OK;
 }
-#endif /* !__WINNT__ */
 /* php's DNS_* constants -- on every platform, as php defines them */
+/* (in php's order; its Windows build has no CAA, and DNS_ALL without its bit) */
 static const struct { const char *zName; int iValue; } aDnsConst[] = {
 	{ "DNS_A", 0x00000001 }, { "DNS_NS", 0x00000002 }, { "DNS_CNAME", 0x00000010 },
 	{ "DNS_SOA", 0x00000020 }, { "DNS_PTR", 0x00000800 }, { "DNS_HINFO", 0x00001000 },
-	{ "DNS_CAA", 0x00002000 }, { "DNS_MX", 0x00004000 }, { "DNS_TXT", 0x00008000 },
-	{ "DNS_A6", 0x01000000 }, { "DNS_SRV", 0x02000000 }, { "DNS_NAPTR", 0x04000000 },
-	{ "DNS_AAAA", 0x08000000 }, { "DNS_ANY", 0x10000000 }, { "DNS_ALL", 0x0F00F833 },
+#ifndef __WINNT__
+	{ "DNS_CAA", 0x00002000 },
+#endif
+	{ "DNS_MX", 0x00004000 }, { "DNS_TXT", 0x00008000 },
+	{ "DNS_SRV", 0x02000000 }, { "DNS_NAPTR", 0x04000000 },
+	{ "DNS_AAAA", 0x08000000 }, { "DNS_A6", 0x01000000 }, { "DNS_ANY", 0x10000000 },
+	{ "DNS_ALL", PH7_DNS_ALL_BITS },
 };
 static void PH7_DnsConstExpand(ph7_value *pVal,void *pUserData)
 {

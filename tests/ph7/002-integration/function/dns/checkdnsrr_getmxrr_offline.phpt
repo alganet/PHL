@@ -4,7 +4,7 @@ SPDX-License-Identifier: BSD-3-Clause
 --TEST--
 checkdnsrr() and getmxrr() answer a name that never resolves, and refuse an empty name or an unknown type
 --SKIPIF--
-<?php if (PHP_OS_FAMILY === 'Windows') echo "skip the DNS record family is not implemented on Windows"; ?>
+<?php if (PHP_OS_FAMILY === 'Windows') echo "skip php's Windows build has no CAA record type: see the _windows twin"; ?>
 --FILE--
 <?php
 // .invalid never resolves (RFC 6761): every answer here holds offline too
