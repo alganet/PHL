@@ -11059,6 +11059,11 @@ PH7_PRIVATE sxi32 PH7_ResetCodeGenerator(
 		GenStateFreeBlock(pBlock);
 		pBlock = pParent;
 	}
+	/* ...whose forward jumps were the last unit's: every one is fixed by the end
+	 * of its compile (a fixed entry stays marked, never removed), so the list
+	 * grew by an entry per top-level throw expression per compile */
+	SySetReset(&pGen->sGlobal.aJumpFix);
+	SySetReset(&pGen->sGlobal.aPostContFix);
 	pGen->xErr = xErr;
 	pGen->pErrData = pErrData;
 	pGen->pCurrent = &pGen->sGlobal;

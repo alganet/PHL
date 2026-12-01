@@ -779,7 +779,9 @@ PH7_PRIVATE sxi32 PH7_CompileLabel(ph7_gen_state *pGen)
 		/* Initialize label fields */
 		sLabel.nJumpDest = PH7_VmInstrLength(pGen->pVm);
 		/* Duplicate label name */
-		zDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,pTarget->zString,pTarget->nByte);
+		/* interned (one copy per spelling): the label tables are reset or cut
+		 * back after each compile without freeing what they name */
+		zDup = (char *)PH7_GenInternVarName(&(*pGen),pTarget);
 		if( zDup == 0 ){
 			PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn->nLine,"Fatal, PH7 is running out of memory");
 			return SXERR_ABORT;
@@ -851,7 +853,9 @@ PH7_PRIVATE sxi32 PH7_CompileGoto(ph7_gen_state *pGen)
 		sJump.pContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
 		sJump.nScopeId = pGen->nCurScopeId;
 		/* Duplicate label name */
-		zDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,pTarget->zString,pTarget->nByte);
+		/* interned (one copy per spelling): the label tables are reset or cut
+		 * back after each compile without freeing what they name */
+		zDup = (char *)PH7_GenInternVarName(&(*pGen),pTarget);
 		if( zDup == 0 ){
 			PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn->nLine,"Fatal, PH7 is running out of memory");
 			return SXERR_ABORT;
