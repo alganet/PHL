@@ -680,6 +680,16 @@ static const int aISO8601[] = { 7 /* Sunday */,1 /* Monday */,2,3,4,5,6 };
  */
 PH7_PRIVATE sxi32 DateFormat(ph7_context *pCtx,const char *zIn,int nLen,Sytm *pTm,int uSec)
 {
+	return DateFormatEx(pCtx,zIn,nLen,pTm,uSec,0);
+}
+/*
+ * ...where the fields are a WALL CLOCK the instant does not show: a date object
+ * holding the fields php's setDate() left in a skipped hour (02:30 EDT) prints
+ * them, while `U` is still the instant -- iUShift seconds past what the fields
+ * and the offset would make it.
+ */
+PH7_PRIVATE sxi32 DateFormatEx(ph7_context *pCtx,const char *zIn,int nLen,Sytm *pTm,int uSec,sxi64 iUShift)
+{
 	const char *zEnd = &zIn[nLen];
 	const char *zCur;
 	/* The result is a string even when nothing is written into it: an empty
@@ -940,7 +950,7 @@ PH7_PRIVATE sxi32 DateFormat(ph7_context *pCtx,const char *zIn,int nLen,Sytm *pT
 			ph7_result_string_format(pCtx,"%qd",(sxi64)(
 				(sxu64)DtDaysFromCivil(pTm->tm_year,pTm->tm_mon+1,pTm->tm_mday) * 86400u
 				+ (sxu64)((sxi64)pTm->tm_hour*3600 + (sxi64)pTm->tm_min*60
-				          + (sxi64)pTm->tm_sec - (sxi64)pTm->tm_gmtoff)));
+				          + (sxi64)pTm->tm_sec - (sxi64)pTm->tm_gmtoff) + (sxu64)iUShift));
 			break;
 		case 'O':{
 			/* Difference to GMT without colon: +0530 (php) */

@@ -7347,6 +7347,7 @@ PH7_PRIVATE int PH7_VmDisplayErrorsMode(const char *zVal,sxu32 nVal);
 /* Shared between builtin_date.c (procedural date functions) and
  * builtin_date_parse.c (the DateTime family) */
 PH7_PRIVATE sxi32 DateFormat(ph7_context *pCtx,const char *zIn,int nLen,Sytm *pTm,int uSec);
+PH7_PRIVATE sxi32 DateFormatEx(ph7_context *pCtx,const char *zIn,int nLen,Sytm *pTm,int uSec,sxi64 iUShift);
 PH7_PRIVATE void PH7_VmLogTimestamp(ph7_vm *pVm,SyBlob *pOut);
 PH7_PRIVATE sxi64 DtDaysFromCivil(sxi64 y,int m,int d);
 PH7_PRIVATE void DtCivilFromDays(sxi64 z,sxi64 *py,int *pm,int *pd);

@@ -4546,6 +4546,22 @@ static sxi64 DtFfResolve(const dt_ff_res *pRes,sxi64 iNow,int iNowUs,
 #define DT_OFF   "__dtOff"
 #define DT_NAME  "__dtName"
 #define DT_US    "__dtUs"
+/*
+ * The WALL CLOCK php's setDate()/setISODate() leave standing.
+ *
+ * php keeps a date's civil fields as the truth and derives the instant from them;
+ * here the instant is the truth. They part in one place: setDate() and
+ * setISODate() write the fields and re-derive the instant, but do not re-read the
+ * fields back from it, so a date set into an hour DST skipped keeps that missing
+ * time -- `02:30 EDT`, the instant being 03:30's -- and every door that starts
+ * from the fields (format, the `date` property, the next setDate(), modify(), the
+ * date part of add()/sub(), a period's walk, diff(), the copies) starts from
+ * 02:30. Anything that writes the instant or the offset re-reads them
+ * (setTime(), setTimezone(), setTimestamp(), modify(), add()/sub()), which here
+ * is simply forgetting the held reading: DtSetClock.
+ */
+#define DT_WALL   "__dtWall"     /* the held wall-clock reading, seconds */
+#define DT_WALLON "__dtWallOn"   /* 1 while one is held */
 #define DTZ_OFF  "__dtzOff"
 #define DTZ_NAME "__dtzName"
 /*
@@ -4650,6 +4666,8 @@ struct dt_state
 	const char *zName;   /* borrowed from the instance's own slot */
 	int nName;
 	int iZoneKind;       /* php's timezone_type: DT_ZONE_OFFSET / _ABBR / _ID */
+	int bWall;           /* a held wall-clock reading (DT_WALL), and it */
+	sxi64 iWall;
 };
 /* php's name for a fixed offset: "+HH:MM" (and "+00:00" for zero, never "-00:00"). */
 static int DtOffName(char *zBuf,sxu32 nBuf,sxi32 iOff)
@@ -4754,6 +4772,38 @@ static int DtTzIndexOf(ph7_class_instance *pObj,const char *zNameSlot,const char
 	PH7_NativeAttrStr(pObj,zNameSlot,&zName,&nName);
 	return DtTzIndex(zName,nName,DtZoneKindOf(pObj,zKindSlot,zName,nName));
 }
+/* Write the instant or the offset: the fields are re-read from it (DT_WALL) */
+static void DtSetClock(ph7_vm *pVm,ph7_class_instance *pObj,const char *zSlot,sxi64 iVal)
+{
+	PH7_NativeSetAttrInt(pVm,pObj,zSlot,iVal);
+	if( PH7_NativeAttrInt(pObj,DT_WALLON) ){
+		PH7_NativeSetAttrInt(pVm,pObj,DT_WALLON,0);
+	}
+}
+/* The wall-clock reading the fields show: the held one, else the instant's */
+static sxi64 DtLocalOf(ph7_class_instance *pObj)
+{
+	if( PH7_NativeAttrInt(pObj,DT_WALLON) ){
+		return PH7_NativeAttrInt(pObj,DT_WALL);
+	}
+	return (sxi64)((sxu64)PH7_NativeAttrInt(pObj,DT_TS) + (sxu64)PH7_NativeAttrInt(pObj,DT_OFF));
+}
+/* ...as the instant a door that starts from the fields reads them at: it adds
+ * the offset back to get them */
+static sxi64 DtFieldTsOf(ph7_class_instance *pObj)
+{
+	return (sxi64)((sxu64)DtLocalOf(pObj) - (sxu64)PH7_NativeAttrInt(pObj,DT_OFF));
+}
+/* After setDate()/setISODate() stored iLocal: hold it when the instant shows
+ * another reading (it named a time a DST switch skipped) */
+static void DtHoldWall(ph7_vm *pVm,ph7_class_instance *pObj,sxi64 iLocal)
+{
+	sxi64 iNow = (sxi64)((sxu64)PH7_NativeAttrInt(pObj,DT_TS) + (sxu64)PH7_NativeAttrInt(pObj,DT_OFF));
+	if( iNow != iLocal ){
+		PH7_NativeSetAttrInt(pVm,pObj,DT_WALL,iLocal);
+		PH7_NativeSetAttrInt(pVm,pObj,DT_WALLON,1);
+	}
+}
 static void DtLoad(ph7_class_instance *pObj,dt_state *pOut)
 {
 	pOut->iTs  = PH7_NativeAttrInt(pObj,DT_TS);
@@ -4761,14 +4811,21 @@ static void DtLoad(ph7_class_instance *pObj,dt_state *pOut)
 	pOut->uSec = (int)PH7_NativeAttrInt(pObj,DT_US);
 	PH7_NativeAttrStr(pObj,DT_NAME,&pOut->zName,&pOut->nName);
 	pOut->iZoneKind = DtZoneKindOf(pObj,DT_ZKIND,pOut->zName,pOut->nName);
+	pOut->bWall = PH7_NativeAttrInt(pObj,DT_WALLON) != 0;
+	pOut->iWall = PH7_NativeAttrInt(pObj,DT_WALL);
 }
 static void DtStore(ph7_vm *pVm,ph7_class_instance *pObj,const dt_state *pIn)
 {
-	PH7_NativeSetAttrInt(pVm,pObj,DT_TS,pIn->iTs);
-	PH7_NativeSetAttrInt(pVm,pObj,DT_OFF,pIn->iOff);
+	DtSetClock(pVm,pObj,DT_TS,pIn->iTs);
+	DtSetClock(pVm,pObj,DT_OFF,pIn->iOff);
 	PH7_NativeSetAttrInt(pVm,pObj,DT_US,pIn->uSec);
 	PH7_NativeSetAttrStr(pVm,pObj,DT_NAME,pIn->zName,pIn->nName);
 	PH7_NativeSetAttrInt(pVm,pObj,DT_ZKIND,pIn->iZoneKind);
+	if( pIn->bWall ){
+		/* (a copy keeps the fields it copied) */
+		PH7_NativeSetAttrInt(pVm,pObj,DT_WALL,pIn->iWall);
+		PH7_NativeSetAttrInt(pVm,pObj,DT_WALLON,1);
+	}
 }
 /*
  * Put DT_OFF back in step with DT_TS.
@@ -4798,7 +4855,7 @@ static void DtRezone(ph7_vm *pVm,ph7_class_instance *pObj)
 	}
 	iOff = DtTzOffsetAt(iTz,(sxi32)PH7_NativeAttrInt(pObj,DT_OFF),
 		PH7_NativeAttrInt(pObj,DT_TS),&bDst,&zAbbr,&nAbbr);
-	PH7_NativeSetAttrInt(pVm,pObj,DT_OFF,iOff);
+	DtSetClock(pVm,pObj,DT_OFF,iOff);
 }
 /*
  * modify()'s one zone rule. php copies the parsed FIELDS into the object and
@@ -4815,7 +4872,7 @@ static void DtEpochRezone(ph7_vm *pVm,ph7_class_instance *pObj,const dt_parsed *
 		return;
 	}
 	nName = DtOffName(zBuf,sizeof(zBuf),0);
-	PH7_NativeSetAttrInt(pVm,pObj,DT_OFF,0);
+	DtSetClock(pVm,pObj,DT_OFF,0);
 	PH7_NativeSetAttrStr(pVm,pObj,DT_NAME,zBuf,nName);
 	PH7_NativeSetAttrInt(pVm,pObj,DT_ZKIND,DT_ZONE_OFFSET);
 }
@@ -5052,8 +5109,8 @@ static void DtStoreLocalOf(ph7_vm *pVm,ph7_class_instance *pObj,sxi64 iLocal)
 			bDstNow = 0;
 		}
 		if( PH7_TzLocalToUtcDst(iTz,iLocal,bDstNow,&iTs,&iOff) ){
-			PH7_NativeSetAttrInt(pVm,pObj,DT_TS,iTs);
-			PH7_NativeSetAttrInt(pVm,pObj,DT_OFF,iOff);
+			DtSetClock(pVm,pObj,DT_TS,iTs);
+			DtSetClock(pVm,pObj,DT_OFF,iOff);
 			return;
 		}
 	}
@@ -5061,7 +5118,7 @@ static void DtStoreLocalOf(ph7_vm *pVm,ph7_class_instance *pObj,sxi64 iLocal)
 	/* Unsigned, because a reading at either end of php's clock overflows the
 	 * signed subtraction and every other arithmetic door here is written the
 	 * same way. */
-	PH7_NativeSetAttrInt(pVm,pObj,DT_TS,(sxi64)((sxu64)iLocal - (sxu64)iOff));
+	DtSetClock(pVm,pObj,DT_TS,(sxi64)((sxu64)iLocal - (sxu64)iOff));
 }
 /*
  * modify()'s timestamp write, shared with the procedural date_modify().
@@ -5077,7 +5134,7 @@ static void DtStoreModified(ph7_vm *pVm,ph7_class_instance *pObj,sxi64 iTs,
 	sxi32 iOffBase,const dt_parsed *pVec)
 {
 	if( pVec->bEpoch ){
-		PH7_NativeSetAttrInt(pVm,pObj,DT_TS,iTs);
+		DtSetClock(pVm,pObj,DT_TS,iTs);
 		return;
 	}
 	DtStoreLocalOf(pVm,pObj,(sxi64)((sxu64)iTs + (sxu64)iOffBase));
@@ -5939,7 +5996,7 @@ static int vm_builtin_DateTime_construct(ph7_context *pCtx,int nArg,ph7_value **
 	const char *zIn = "now",*zZone;
 	int nIn = 3,nZone;
 	sxi32 iZoneOff = 0;
-	dt_state sState;
+	dt_state sState = {0};
 	char zNameBuf[16];
 	const char *zErr;
 	int iPos;
@@ -5973,7 +6030,7 @@ static int vm_builtin_DateTime_construct(ph7_context *pCtx,int nArg,ph7_value **
 /* One date object's `format()`, shared with the date_format() alias. */
 static void DtFormatOf(ph7_context *pCtx,ph7_class_instance *pObj,const char *zFmt,int nFmt)
 {
-	dt_state sState;
+	dt_state sState = {0};
 	Sytm sTm;
 	char zZone[64];
 	int nName;
@@ -5984,7 +6041,8 @@ static void DtFormatOf(ph7_context *pCtx,ph7_class_instance *pObj,const char *zF
 	}
 	SyMemcpy(sState.zName,zZone,(sxu32)nName);
 	zZone[nName] = 0;
-	DtFillSytm(sState.iTs,sState.iOff,zZone,&sTm);
+	DtFillSytm(sState.bWall ? (sxi64)((sxu64)sState.iWall - (sxu64)sState.iOff) : sState.iTs,
+		sState.iOff,zZone,&sTm);
 	/*
 	 * What `T` prints, and what `I` prints.
 	 *
@@ -6027,13 +6085,16 @@ static void DtFormatOf(ph7_context *pCtx,ph7_class_instance *pObj,const char *zF
 			 * one field two states could disagree about, and this is the door
 			 * that prints it. */
 			sxi32 iOff = DtTzOffsetAt(iTz,sState.iOff,sState.iTs,&bDst,&zAbbr,&nAbbr);
-			DtFillSytm(sState.iTs,iOff,zZone,&sTm);
+			DtFillSytm(sState.bWall ? (sxi64)((sxu64)sState.iWall - (sxu64)iOff) : sState.iTs,
+				iOff,zZone,&sTm);
 			sTm.tm_isdst = bDst;
 			sTm.tm_abbr = zAbbr;
 			sTm.tm_nabbr = nAbbr;
 		}
 	}
-	DateFormat(pCtx,zFmt,nFmt,&sTm,sState.uSec);
+	/* (the fields are the held reading; `U` is still the instant) */
+	DateFormatEx(pCtx,zFmt,nFmt,&sTm,sState.uSec,sState.bWall
+		? (sxi64)((sxu64)sState.iTs - ((sxu64)sState.iWall - (sxu64)sTm.tm_gmtoff)) : 0);
 }
 /* DateTime::format(string $format) */
 static int vm_builtin_DateTime_format(ph7_context *pCtx,int nArg,ph7_value **apArg)
@@ -6179,15 +6240,15 @@ static int DtDiffResult(ph7_context *pCtx,ph7_class_instance *pBase,
 #ifdef PH7_ENABLE_TZDB
 	if( DtSameZone(pBase,pTarget) && DtTzIndexOf(pBase,DT_NAME,DT_ZKIND) >= 0 ){
 		DtTzidDiff(DtTzIndexOf(pBase,DT_NAME,DT_ZKIND),
-			PH7_NativeAttrInt(pBase,DT_TS),(int)PH7_NativeAttrInt(pBase,DT_US),
+			DtFieldTsOf(pBase),(int)PH7_NativeAttrInt(pBase,DT_US),
 			(sxi32)PH7_NativeAttrInt(pBase,DT_OFF),
-			PH7_NativeAttrInt(pTarget,DT_TS),(int)PH7_NativeAttrInt(pTarget,DT_US),
+			DtFieldTsOf(pTarget),(int)PH7_NativeAttrInt(pTarget,DT_US),
 			(sxi32)PH7_NativeAttrInt(pTarget,DT_OFF),&sDiff);
 	}else
 #endif
-	DtCivilDiff(PH7_NativeAttrInt(pBase,DT_TS),(int)PH7_NativeAttrInt(pBase,DT_US),
+	DtCivilDiff(DtFieldTsOf(pBase),(int)PH7_NativeAttrInt(pBase,DT_US),
 		(sxi32)PH7_NativeAttrInt(pBase,DT_OFF),
-		PH7_NativeAttrInt(pTarget,DT_TS),(int)PH7_NativeAttrInt(pTarget,DT_US),
+		DtFieldTsOf(pTarget),(int)PH7_NativeAttrInt(pTarget,DT_US),
 		(sxi32)PH7_NativeAttrInt(pTarget,DT_OFF),DtSameTimezone(pBase,pTarget),&sDiff);
 	pIv = DtNewInstance(pVm,pIvClass);
 	if( pIv == 0 ){
@@ -6241,7 +6302,7 @@ static int vm_builtin_DateTime_modify(ph7_context *pCtx,int nArg,ph7_value **apA
 	/* php's modify() writes only the fields the string really SET, so a modifier
 	 * that names no time of day keeps the receiver's -- DT_PARSE_OVERRIDE_TIME is
 	 * php's own flag for exactly that, and the constructor's parse does not pass it. */
-	iErrPos = DtParseEx(zMod,nMod,PH7_NativeAttrInt(pThis,DT_TS),(sxi32)PH7_NativeAttrInt(pThis,DT_OFF),
+	iErrPos = DtParseEx(zMod,nMod,DtFieldTsOf(pThis),(sxi32)PH7_NativeAttrInt(pThis,DT_OFF),
 		(int)PH7_NativeAttrInt(pThis,DT_US),DT_PARSE_OVERRIDE_TIME|DT_PARSE_KEEP_ZONE,
 		&iTs,&iOff,&bOffSet,&uSec,&sVec,&pVm->sDtLastErr);
 	if( iErrPos != 0 ){
@@ -6271,7 +6332,7 @@ static int vm_builtin_DateTime_setTimestamp(ph7_context *pCtx,int nArg,ph7_value
 		return PH7_OK;
 	}
 	pTarget = DtMutTarget(pCtx,pThis,&bCopy);
-	PH7_NativeSetAttrInt(pCtx->pVm,pTarget,DT_TS,ph7_value_to_int64(apArg[0]));
+	DtSetClock(pCtx->pVm,pTarget,DT_TS,ph7_value_to_int64(apArg[0]));
 	PH7_NativeSetAttrInt(pCtx->pVm,pTarget,DT_US,0);
 	/* This door names an INSTANT, so the zone keeps its name and the offset
 	 * follows the new timestamp. */
@@ -6321,7 +6382,7 @@ static int vm_builtin_DateTime_setTimezone(ph7_context *pCtx,int nArg,ph7_value 
 		return PH7_OK;
 	}
 	pTarget = DtMutTarget(pCtx,pThis,&bCopy);
-	PH7_NativeSetAttrInt(pCtx->pVm,pTarget,DT_OFF,iOff);
+	DtSetClock(pCtx->pVm,pTarget,DT_OFF,iOff);
 	PH7_NativeSetAttrStr(pCtx->pVm,pTarget,DT_NAME,zName,nName);
 	PH7_NativeSetAttrInt(pCtx->pVm,pTarget,DT_ZKIND,iKind);
 	/* The instant does not move -- setTimezone() re-expresses it -- so the new
@@ -6340,17 +6401,20 @@ static int vm_builtin_DateTime_setTimezone(ph7_context *pCtx,int nArg,ph7_value 
  */
 static void DtSetDateOf(ph7_context *pCtx,ph7_class_instance *pObj,sxi64 y,sxi64 mo,sxi64 d)
 {
-	sxi64 iLocal = PH7_NativeAttrInt(pObj,DT_TS) + PH7_NativeAttrInt(pObj,DT_OFF);
+	sxi64 iLocal = DtLocalOf(pObj);
 	sxi64 iDays = DtFloorDiv(iLocal,86400);
 	sxi64 iSecs = iLocal - iDays*86400;
 	sxi64 h = iSecs / 3600, mi = (iSecs / 60) % 60, s = iSecs % 60, us = DT_UNSET;
 	DtFfNormalize(&y,&mo,&d,&h,&mi,&s,&us);
-	DtStoreLocalOf(pCtx->pVm,pObj,DtMakeTs(y,(int)mo,(int)d,(int)h,(int)mi,(int)s,0));
+	iLocal = DtMakeTs(y,(int)mo,(int)d,(int)h,(int)mi,(int)s,0);
+	DtStoreLocalOf(pCtx->pVm,pObj,iLocal);
+	/* php writes the fields and does not read them back (DT_WALL) */
+	DtHoldWall(pCtx->pVm,pObj,iLocal);
 }
 /* Replace the TIME of day, keeping the date. Shared with date_time_set(). */
 static void DtSetTimeOf(ph7_context *pCtx,ph7_class_instance *pObj,sxi64 h,sxi64 mi,sxi64 s,sxi64 uSec)
 {
-	sxi64 iLocal = PH7_NativeAttrInt(pObj,DT_TS) + PH7_NativeAttrInt(pObj,DT_OFF);
+	sxi64 iLocal = DtLocalOf(pObj);
 	sxi64 iDays = DtFloorDiv(iLocal,86400);
 	sxi64 y,mo,d,us = DT_UNSET;
 	int iMo,iD;
@@ -6407,10 +6471,11 @@ static int vm_builtin_DateTime_setISODate(ph7_context *pCtx,int nArg,ph7_value *
 		/* Another civil-fields door: DtIsoDate puts the offset back on, and a
 		 * database zone re-solves the reading it produced. */
 		sxi32 iOff = (sxi32)PH7_NativeAttrInt(pThis,DT_OFF);
-		DtStoreLocalOf(pCtx->pVm,pTarget,
-			(sxi64)((sxu64)DtIsoDate(PH7_NativeAttrInt(pThis,DT_TS),iOff,
+		sxi64 iLocal = (sxi64)((sxu64)DtIsoDate(DtFieldTsOf(pThis),iOff,
 				ph7_value_to_int64(apArg[0]),ph7_value_to_int64(apArg[1]),
-				nArg > 2 ? ph7_value_to_int64(apArg[2]) : 1) + (sxu64)iOff));
+				nArg > 2 ? ph7_value_to_int64(apArg[2]) : 1) + (sxu64)iOff);
+		DtStoreLocalOf(pCtx->pVm,pTarget,iLocal);
+		DtHoldWall(pCtx->pVm,pTarget,iLocal);
 	}
 	DtMutResult(pCtx,pTarget,bCopy);
 	return PH7_OK;
@@ -6469,7 +6534,7 @@ static void DtApplyInterval(ph7_vm *pVm,ph7_class_instance *pSrc,ph7_class_insta
 			/* the date the vector lands on, at the source's own time of day --
 			 * php's add() moves the date and leaves the clock (where modify()
 			 * with the same words resets it) */
-			sxi64 iSrcLocal = PH7_NativeAttrInt(pSrc,DT_TS) + PH7_NativeAttrInt(pSrc,DT_OFF);
+			sxi64 iSrcLocal = DtLocalOf(pSrc);
 			sxi64 iSecs = iSrcLocal - DtFloorDiv(iSrcLocal,86400) * 86400;
 			sxi64 iUsSrc = PH7_NativeAttrInt(pSrc,DT_US);
 			sxi64 iDstLocal;
@@ -6500,13 +6565,13 @@ static void DtApplyInterval(ph7_vm *pVm,ph7_class_instance *pSrc,ph7_class_insta
 		sxu64 uHms = (sxu64)PH7_NativeAttrInt(pIv,"h") * 3600 + (sxu64)PH7_NativeAttrInt(pIv,"i") * 60
 			+ (sxu64)PH7_NativeAttrInt(pIv,"s");
 		if( y || m || d ){
-			DtStoreLocalOf(pVm,pDst,(sxi64)((sxu64)DtCivilAdd(PH7_NativeAttrInt(pSrc,DT_TS),
+			DtStoreLocalOf(pVm,pDst,(sxi64)((sxu64)DtCivilAdd(DtFieldTsOf(pSrc),
 				iOffSrc,y,m,d,0,0,0,iSign) + (sxu64)iOffSrc));
 		}else{
-			PH7_NativeSetAttrInt(pVm,pDst,DT_TS,PH7_NativeAttrInt(pSrc,DT_TS));
-			PH7_NativeSetAttrInt(pVm,pDst,DT_OFF,iOffSrc);
+			DtSetClock(pVm,pDst,DT_TS,PH7_NativeAttrInt(pSrc,DT_TS));
+			DtSetClock(pVm,pDst,DT_OFF,iOffSrc);
 		}
-		PH7_NativeSetAttrInt(pVm,pDst,DT_TS,(sxi64)((sxu64)PH7_NativeAttrInt(pDst,DT_TS)
+		DtSetClock(pVm,pDst,DT_TS,(sxi64)((sxu64)PH7_NativeAttrInt(pDst,DT_TS)
 			+ (iSign < 0 ? (sxu64)0 - uHms : uHms) + (sxu64)iCarry));
 		DtRezone(pVm,pDst);
 	}else{
@@ -6519,7 +6584,7 @@ static void DtApplyInterval(ph7_vm *pVm,ph7_class_instance *pSrc,ph7_class_insta
 		 * forward is 23 hours of real time and the clock still reads the same.
 		 */
 		sxi32 iOffSrc = (sxi32)PH7_NativeAttrInt(pSrc,DT_OFF);
-		sxi64 iLocal = (sxi64)((sxu64)DtCivilAdd(PH7_NativeAttrInt(pSrc,DT_TS),iOffSrc,
+		sxi64 iLocal = (sxi64)((sxu64)DtCivilAdd(DtFieldTsOf(pSrc),iOffSrc,
 			PH7_NativeAttrInt(pIv,"y"),PH7_NativeAttrInt(pIv,"m"),PH7_NativeAttrInt(pIv,"d"),
 			PH7_NativeAttrInt(pIv,"h"),PH7_NativeAttrInt(pIv,"i"),PH7_NativeAttrInt(pIv,"s"),iSign)
 			+ (sxu64)iCarry + (sxu64)iOffSrc);
@@ -6629,7 +6694,7 @@ static int DtCreateFromFormat(ph7_context *pCtx,int nArg,ph7_value **apArg,const
 	ph7_class *pClass = DtFactoryClass(pCtx,zFallback);
 	ph7_class_instance *pObj;
 	dt_ff_res sRes;
-	dt_state sState;
+	dt_state sState = {0};
 	int iZoneKind;
 	char zNameBuf[16];
 	const char *zZone;
@@ -6747,7 +6812,7 @@ static int DtCopyOf(ph7_context *pCtx,int nArg,ph7_value **apArg,const char *zFa
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_class *pClass = DtFactoryClass(pCtx,zFallback);
 	ph7_class_instance *pSrc,*pObj;
-	dt_state sState;
+	dt_state sState = {0};
 	if( pClass == 0 || nArg < 1 || (apArg[0]->iFlags & MEMOBJ_OBJ) == 0
 	 || DtArgInit(pCtx,apArg[0]) != 0 ){
 		return PH7_OK;
@@ -6804,7 +6869,7 @@ static int DtCreateFromTimestamp(ph7_context *pCtx,int nArg,ph7_value **apArg,co
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_class *pClass = DtFactoryClass(pCtx,zFallback);
 	ph7_class_instance *pObj;
-	dt_state sState;
+	dt_state sState = {0};
 	char zNameBuf[16];
 	if( pClass == 0 || nArg < 1 ){
 		return PH7_OK;
@@ -7588,7 +7653,7 @@ static int vm_builtin_DateInterval_construct(ph7_context *pCtx,int nArg,ph7_valu
 	ph7_class_instance *pThis = DtThisRaw(pCtx);   /* the door that INITIALIZES */
 	const char *zDur;
 	int nDur;
-	dt_iso_scan sScan;
+	dt_iso_scan sScan = {0};
 	if( pThis == 0 || nArg < 1 ){
 		return PH7_OK;
 	}
@@ -7693,7 +7758,7 @@ static int DpConstructInto(ph7_context *pCtx,ph7_class_instance *pThis,int nArg,
 		 * or a count. A part it cannot read is "Unknown or bad format". */
 		const char *zSpec = (const char *)SyBlobData(&apArg[0]->sBlob);
 		int nSpec = (int)SyBlobLength(&apArg[0]->sBlob);
-		dt_iso_scan sScan;
+		dt_iso_scan sScan = {0};
 		ph7_class_instance *pStart,*pIv;
 		if( nArg > 2 || (nArg > 1 && !DpArgLong(pCtx,apArg[1],&iOptions)) ){
 			return PH7_VmThrowException(pCtx,"TypeError","%s",zBadArgs);
@@ -8184,7 +8249,7 @@ static int DtProcCreate(ph7_context *pCtx,int nArg,ph7_value **apArg,const char 
 	const char *zIn = "now",*zZone;
 	int nIn = 3,nZone,iPos,iZoneKind;
 	sxi32 iZoneOff = 0;
-	dt_state sState;
+	dt_state sState = {0};
 	char zNameBuf[16],cAt;
 	const char *zErr;
 	if( pClass == 0 ){
@@ -8258,7 +8323,7 @@ static int vm_builtin_date_modify(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_OK;
 	}
 	zMod = ph7_value_to_string(apArg[1],&nMod);
-	iErrPos = DtParseEx(zMod,nMod,PH7_NativeAttrInt(pObj,DT_TS),(sxi32)PH7_NativeAttrInt(pObj,DT_OFF),
+	iErrPos = DtParseEx(zMod,nMod,DtFieldTsOf(pObj),(sxi32)PH7_NativeAttrInt(pObj,DT_OFF),
 		(int)PH7_NativeAttrInt(pObj,DT_US),DT_PARSE_OVERRIDE_TIME|DT_PARSE_KEEP_ZONE,
 		&iTs,&iOff,&bOffSet,&uSec,&sVec,&pCtx->pVm->sDtLastErr);
 	if( iErrPos != 0 ){
@@ -8336,7 +8401,7 @@ static int vm_builtin_date_timestamp_set(ph7_context *pCtx,int nArg,ph7_value **
 	if( pObj == 0 || nArg < 2 ){
 		return PH7_OK;
 	}
-	PH7_NativeSetAttrInt(pCtx->pVm,pObj,DT_TS,ph7_value_to_int64(apArg[1]));
+	DtSetClock(pCtx->pVm,pObj,DT_TS,ph7_value_to_int64(apArg[1]));
 	PH7_NativeSetAttrInt(pCtx->pVm,pObj,DT_US,0);
 	DtRezone(pCtx->pVm,pObj);   /* see DateTime::setTimestamp() */
 	DtResultArg(pCtx,apArg);
@@ -8359,7 +8424,7 @@ static int vm_builtin_date_timezone_set(ph7_context *pCtx,int nArg,ph7_value **a
 	if( pObj == 0 || nArg < 2 || !DtZoneOf(apArg[1],&iOff,&zName,&nName,&iKind) ){
 		return PH7_OK;
 	}
-	PH7_NativeSetAttrInt(pCtx->pVm,pObj,DT_OFF,iOff);
+	DtSetClock(pCtx->pVm,pObj,DT_OFF,iOff);
 	PH7_NativeSetAttrStr(pCtx->pVm,pObj,DT_NAME,zName,nName);
 	PH7_NativeSetAttrInt(pCtx->pVm,pObj,DT_ZKIND,iKind);
 	DtResultArg(pCtx,apArg);
@@ -8404,10 +8469,11 @@ static int vm_builtin_date_isodate_set(ph7_context *pCtx,int nArg,ph7_value **ap
 	}
 	{
 		sxi32 iOff = (sxi32)PH7_NativeAttrInt(pObj,DT_OFF);
-		DtStoreLocalOf(pCtx->pVm,pObj,
-			(sxi64)((sxu64)DtIsoDate(PH7_NativeAttrInt(pObj,DT_TS),iOff,
+		sxi64 iLocal = (sxi64)((sxu64)DtIsoDate(DtFieldTsOf(pObj),iOff,
 				ph7_value_to_int64(apArg[1]),ph7_value_to_int64(apArg[2]),
-				nArg > 3 ? ph7_value_to_int64(apArg[3]) : 1) + (sxu64)iOff));
+				nArg > 3 ? ph7_value_to_int64(apArg[3]) : 1) + (sxu64)iOff);
+		DtStoreLocalOf(pCtx->pVm,pObj,iLocal);
+		DtHoldWall(pCtx->pVm,pObj,iLocal);
 	}
 	DtResultArg(pCtx,apArg);
 	return PH7_OK;
@@ -8768,6 +8834,8 @@ static int vm_builtin_timezone_transitions_get(ph7_context *pCtx,int nArg,ph7_va
 	{ DT_OFF,  PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT,    0, 0, 0.0 }, 0 }, \
 	{ DT_NAME, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_STRING, 0, "UTC", 0.0 }, 0 }, \
 	{ DT_US,   PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT,    0, 0, 0.0 }, 0 }, \
+	{ DT_WALL, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT,    0, 0, 0.0 }, 0 }, \
+	{ DT_WALLON,PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT,   0, 0, 0.0 }, 0 }, \
 	{ DT_ZKIND,PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT, DT_ZONE_ID, 0, 0.0 }, 0 }, \
 	{ DT_INIT, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT,    0, 0, 0.0 }, 0 }
 /*
@@ -8929,7 +8997,7 @@ static void DtPresentZone(ph7_vm *pVm,ph7_value *pOut,const char *zName,int nNam
  */
 static void DtDateTimeShape(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut)
 {
-	dt_state sState;
+	dt_state sState = {0};
 	Sytm sTm;
 	char zZone[64];
 	char zDate[64];
@@ -8947,7 +9015,8 @@ static void DtDateTimeShape(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOu
 		SyMemcpy(sState.zName,zZone,(sxu32)nName);
 	}
 	zZone[nName] = 0;
-	DtFillSytm(sState.iTs,sState.iOff,zZone,&sTm);
+	DtFillSytm(sState.bWall ? (sxi64)((sxu64)sState.iWall - (sxu64)sState.iOff) : sState.iTs,
+		sState.iOff,zZone,&sTm);
 	/* php's fixed shape here, not a format string: "Y-m-d H:i:s.uuuuuu". */
 	SyBufferFormat(zDate,sizeof(zDate),"%04qd-%02d-%02d %02d:%02d:%02d.%06d",
 		sTm.tm_year,sTm.tm_mon + 1,sTm.tm_mday,sTm.tm_hour,sTm.tm_min,sTm.tm_sec,
@@ -9075,7 +9144,7 @@ static sxi32 DtPresentTimeZone(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *
  */
 static void DtCmpDateTime(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeCmpCtx *pCtx)
 {
-	dt_state sL,sR;
+	dt_state sL = {0},sR = {0};
 	if( !DtIsA(&(*pVm),pThis,"DateTimeInterface")
 	 || !DtIsA(&(*pVm),pCtx->pOther,"DateTimeInterface") ){
 		return;   /* uncomparable, which is what the caller pre-loaded */
@@ -9272,7 +9341,7 @@ static int DtDateRestore(ph7_context *pCtx,ph7_class_instance *pThis,ph7_value *
 	int nDate,nTz,nZone,iPos,iKind = DT_ZONE_ID;
 	sxi32 iOff = 0;
 	sxi64 iType;
-	dt_state sState;
+	dt_state sState = {0};
 	char zNameBuf[16],zZoneBuf[16],cAt;
 	pDate = ph7_array_fetch(pData,"date",(int)sizeof("date")-1);
 	if( pDate == 0 || (pDate->iFlags & MEMOBJ_STRING) == 0 ){
