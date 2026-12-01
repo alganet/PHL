@@ -2662,8 +2662,18 @@ static sxi32 GenStateNameListSource(ph7_gen_state *pGen,SyString *pOut,int bByRe
 	char zTmp[64];
 	sxu32 nLen;
 	char *zDup;
-	nLen = (sxu32)SyBufferFormat(zTmp,sizeof(zTmp),"[__list_src_%d__]",iListSrcCnt++);
-	zDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,zTmp,nLen);
+	if( SySetUsed(&pGen->pVm->aListSrcFree) > 0 ){
+		/* a name no live code uses any more (its unit was released) */
+		zDup = *(char **)SySetPeek(&pGen->pVm->aListSrcFree);
+		(void)SySetPop(&pGen->pVm->aListSrcFree);
+		nLen = SyStrlen(zDup);
+	}else{
+		SyString sName;
+		nLen = (sxu32)SyBufferFormat(zTmp,sizeof(zTmp),"[__list_src_%d__]",iListSrcCnt++);
+		SyStringInitFromBuf(&sName,zTmp,nLen);
+		/* interned: the frame keys the variable under these bytes */
+		zDup = (char *)PH7_GenInternVarName(&(*pGen),&sName);
+	}
 	if( zDup == 0 ){
 		PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn ? pGen->pIn->nLine : 0,
 			"Fatal, PH7 engine is running out of memory");
@@ -2690,7 +2700,9 @@ static sxi32 GenStateDropListSourceName(ph7_gen_state *pGen,SyString *pName)
 		return SXERR_ABORT;
 	}
 	*pDup = *pName;
-	PH7_VmEmitInstr(pGen->pVm,PH7_OP_UNSET_VAR,0,0,(void *)pDup,0);
+	/* iP2 2: the record is the instruction's own, and the name goes back to the
+	 * free list with its unit (VmReleaseChunkRecords) */
+	PH7_VmEmitInstr(pGen->pVm,PH7_OP_UNSET_VAR,0,2,(void *)pDup,0);
 	return SXRET_OK;
 }
 /*

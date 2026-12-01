@@ -5471,6 +5471,9 @@ struct ph7_vm
 	sxu32 nUnitSerial;         /* ...its serial, and the last one handed out: a unit's chunk is a
 	                            * stack array, so its ADDRESS repeats from one unit to the next */
 	sxu32 nUnitSerialNext;
+	SySet aListSrcFree;        /* Destructuring-source names (interned char *) no live code uses
+	                            * any more: a compile takes one before minting a new one, so a
+	                            * unit compiled again does not add a name per nested list */
 	SySet aAnonTpl;            /* Anonymous-function templates whose declaring container is
 	                            * still alive (ph7_vm_func *): a unit's end and a template's
 	                            * free orphan the ones declared in them (PH7_VmAnonTplUnitEnd) */

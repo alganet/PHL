@@ -11,9 +11,15 @@ function frs_nested() { $a = [[1], [2]]; $r = &$a[0]; unset($a); }
 function frs_foreach() { $a = [1, 2]; foreach ($a as &$v) { } unset($a); }
 foreach (['frs_elem', 'frs_two', 'frs_nested', 'frs_foreach'] as $frs_f) {
     for ($i = 0; $i < 100; $i++) $frs_f();
-    $frs_m = memory_get_usage();
-    for ($i = 0; $i < 2000; $i++) $frs_f();
-    echo $frs_f, ' ', memory_get_usage() - $frs_m < 4096 ? 'flat' : 'grew', "\n";
+    /* a leak grows every window; the allocator taking one more 32 KB slab
+     * (where it falls depends on everything run before) grows one */
+    $frs_grew = 0;
+    for ($frs_w = 0; $frs_w < 3; $frs_w++) {
+        $frs_m = memory_get_usage();
+        for ($i = 0; $i < 2000; $i++) $frs_f();
+        $frs_grew += memory_get_usage() - $frs_m >= 4096 ? 1 : 0;
+    }
+    echo $frs_f, ' ', $frs_grew === 3 ? 'grew' : 'flat', "\n";
 }
 function frs_value() { $a = [1]; $r = &$a[0]; unset($a); return $r; }
 echo frs_value(), "\n";

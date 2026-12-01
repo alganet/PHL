@@ -7156,8 +7156,9 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 					pGen->pEnd = pTmp;
 					return SXERR_SYNTAX;
 				}
-				char *zDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,
-					pGen->pIn[1].sData.zString,pGen->pIn[1].sData.nByte);
+				/* the interned spelling; the record is the instruction's own (iP2),
+				 * given back with its unit (VmReleaseChunkRecords) */
+				char *zDup = (char *)PH7_GenInternVarName(&(*pGen),&pGen->pIn[1].sData);
 				pVarName = (SyString *)SyMemBackendAlloc(&pGen->pVm->sAllocator,sizeof(SyString));
 				if( zDup == 0 || pVarName == 0 ){
 					PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn->nLine,
@@ -7165,7 +7166,7 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 					return SXERR_ABORT;
 				}
 				SyStringInitFromBuf(pVarName,zDup,pGen->pIn[1].sData.nByte);
-				PH7_VmEmitInstr(pGen->pVm,PH7_OP_UNSET_VAR,0,0,pVarName,0);
+				PH7_VmEmitInstr(pGen->pVm,PH7_OP_UNSET_VAR,0,1,pVarName,0);
 				if( pAttrAt && pAttrAt <= pNext ){
 					break;   /* `unset($a #[A])`: the group after it, below */
 				}

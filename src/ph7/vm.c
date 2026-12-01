@@ -1025,6 +1025,24 @@ static void VmReleaseChunkRecords(ph7_vm *pVm,SySet *pByteCode,int nDepth)
 			aInfo[nInfo++] = aInstr[i].p3;
 		}else if( aInstr[i].iOp == PH7_OP_LOAD_EXCEPTION ){
 			aTry[nTry++] = aInstr[i].p3;
+		}else if( aInstr[i].iOp == PH7_OP_UNSET_VAR && aInstr[i].iP2 ){
+			/* the name record is the instruction's own (iP2); a destructuring
+			 * source's name (2) is free for the next compile to take */
+			SyString *pName = (SyString *)aInstr[i].p3;
+			aInstr[i].p3 = 0;
+			if( aInstr[i].iP2 == 2 && pName->zString ){
+				char **azFree = (char **)SySetBasePtr(&pVm->aListSrcFree);
+				sxu32 m;
+				for( m = 0 ; m < SySetUsed(&pVm->aListSrcFree) ; ++m ){
+					if( azFree[m] == pName->zString ){
+						break;
+					}
+				}
+				if( m >= SySetUsed(&pVm->aListSrcFree) ){
+					SySetPut(&pVm->aListSrcFree,(const void *)&pName->zString);
+				}
+			}
+			SyMemBackendFree(&pVm->sAllocator,pName);
 		}else if( aInstr[i].iOp == PH7_OP_STATIC ){
 			/* A top-level static (a function's own carry no record): the unit's,
 			 * gone with it. Its value stays for whoever names it -- the frame the
@@ -4617,6 +4635,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	PH7_GcInit(&(*pVm));
 	SySetInit(&pVm->aDeadClosure,&pVm->sAllocator,sizeof(ph7_vm_func *));
 	SySetInit(&pVm->aAnonTpl,&pVm->sAllocator,sizeof(ph7_vm_func *));
+	SySetInit(&pVm->aListSrcFree,&pVm->sAllocator,sizeof(char *));
 	/* php CLI diagnostic-stream defaults: display_errors off (program stdout stays
 	 * clean), log_errors on (the log copy goes to stderr). -d/-c and ini_set()
 	 * override these; bErrReport is the separate master gate installed by the CLI. */
@@ -6687,6 +6706,7 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 	 * about to free anyway; forget it rather than leave rows pointing at them. */
 	SySetReset(&pVm->aDeadClosure);
 	SySetReset(&pVm->aAnonTpl);
+	SySetReset(&pVm->aListSrcFree);
 	pVm->bClosurePurge = 0;
 	/* (2) Free run-time closures and reset every function/method static sentinel
 	 * in a single pass over hFunction. User-defined constants are treated like
@@ -7045,6 +7065,7 @@ PH7_PRIVATE sxi32 PH7_VmRelease(ph7_vm *pVm)
 	PH7_SplDirVmRelease(pVm);
 	SySetRelease(&pVm->aDeadClosure);
 	SySetRelease(&pVm->aAnonTpl);
+	SySetRelease(&pVm->aListSrcFree);
 	PH7_GcRelease(pVm);
 	/* Release the private memory subsystem */
 	SyMemBackendRelease(&pVm->sAllocator);
