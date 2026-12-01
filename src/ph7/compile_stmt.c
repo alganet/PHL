@@ -5493,14 +5493,44 @@ PH7_PRIVATE void GenStateInitUseImports(ph7_gen_state *pGen,ph7_vm *pVm)
 	SyHashInit(&pGen->hUseConstImports,&pVm->sAllocator,0,0);
 }
 /*
+ * Release one of the generator's name tables together with the strings its
+ * entries own. The import tables map an alias to a copy of the imported name,
+ * the declared-name tables a copy to itself; both copies come from the table's
+ * own allocator, and every reader copies the name out before the table changes,
+ * so nothing outlives this. SyHashRelease frees the entries only: an eval() of a
+ * `use` kept its imported name for the life of the run, one per compile, where
+ * php keeps nothing.
+ */
+static void GenStateReleaseNameTable(SyHash *pHash)
+{
+	SyHashEntry *pEntry;
+	if( pHash->pAllocator != 0 ){
+		SyHashResetLoopCursor(pHash);
+		while( (pEntry = SyHashGetNextEntry(pHash)) != 0 ){
+			if( pEntry->pUserData ){
+				SyMemBackendFree(pHash->pAllocator,pEntry->pUserData);
+				pEntry->pUserData = 0;
+			}
+		}
+	}
+	SyHashRelease(pHash);
+}
+/*
+ * Drop every import in scope, with the names the tables own.
+ */
+PH7_PRIVATE void GenStateReleaseUseImports(ph7_gen_state *pGen)
+{
+	GenStateReleaseNameTable(&pGen->hUseImports);
+	GenStateReleaseNameTable(&pGen->hUseFuncImports);
+	GenStateReleaseNameTable(&pGen->hUseConstImports);
+}
+/*
  * Drop every import currently in scope and start a fresh set (a namespace
  * switch clears imports).  Keeps the case rules of GenStateInitUseImports.
  */
 PH7_PRIVATE void GenStateResetUseImports(ph7_gen_state *pGen,ph7_vm *pVm)
 {
-	SyHashRelease(&pGen->hUseImports);
-	SyHashRelease(&pGen->hUseFuncImports);
-	SyHashRelease(&pGen->hUseConstImports);
+	GenStateReleaseUseImports(&(*pGen));
 	GenStateInitUseImports(&(*pGen),&(*pVm));
 }
 /*
@@ -5519,9 +5549,9 @@ PH7_PRIVATE void GenStateInitSeenSymbols(ph7_gen_state *pGen,ph7_vm *pVm)
 }
 PH7_PRIVATE void GenStateReleaseSeenSymbols(ph7_gen_state *pGen)
 {
-	SyHashRelease(&pGen->hSeenClass);
-	SyHashRelease(&pGen->hSeenFunc);
-	SyHashRelease(&pGen->hSeenConst);
+	GenStateReleaseNameTable(&pGen->hSeenClass);
+	GenStateReleaseNameTable(&pGen->hSeenFunc);
+	GenStateReleaseNameTable(&pGen->hSeenConst);
 }
 PH7_PRIVATE void GenStateResetSeenSymbols(ph7_gen_state *pGen,ph7_vm *pVm)
 {
@@ -5542,7 +5572,7 @@ PH7_PRIVATE void GenStateRecordDeclaredName(ph7_gen_state *pGen,int iKind,const 
 	zDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,pFqn->zString,pFqn->nByte);
 	if( zDup ){
 		/* The blob the caller built is released on its way out, so the table owns
-		 * a pool copy (freed in bulk with the VM, like the import FQNs). */
+		 * a copy (freed with the table, like the import FQNs). */
 		SyHashInsert(pHash,zDup,pFqn->nByte,zDup);
 	}
 }
@@ -5728,10 +5758,8 @@ static sxi32 GenStateAddImport(
 		}
 		SyBlobRelease(&sTaken);
 	}
-	/* Register the import: alias -> FQN.
-	 * Strings are allocated from the VM pool allocator and freed
-	 * when the entire VM is released. SyHashRelease does not free
-	 * user-data, but pool memory is reclaimed in bulk at shutdown. */
+	/* Register the import: alias -> FQN. The table owns the copy of the name and
+	 * frees it when it is released (GenStateReleaseNameTable). */
 	zDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,
 		(const char *)SyBlobData(pPath),SyBlobLength(pPath));
 	if( zDup ){

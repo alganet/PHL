@@ -238,6 +238,7 @@ PH7_PRIVATE void GenStateDocAt(ph7_gen_state *pGen,SyToken *pTok);
 PH7_PRIVATE void GenStateSetPendingDoc(ph7_gen_state *pGen);
 PH7_PRIVATE void GenStateInitUseImports(ph7_gen_state *pGen,ph7_vm *pVm);
 PH7_PRIVATE void GenStateResetUseImports(ph7_gen_state *pGen,ph7_vm *pVm);
+PH7_PRIVATE void GenStateReleaseUseImports(ph7_gen_state *pGen);
 PH7_PRIVATE void GenStateInitSeenSymbols(ph7_gen_state *pGen,ph7_vm *pVm);
 PH7_PRIVATE void GenStateResetSeenSymbols(ph7_gen_state *pGen,ph7_vm *pVm);
 PH7_PRIVATE void GenStateReleaseSeenSymbols(ph7_gen_state *pGen);

@@ -11236,9 +11236,7 @@ PH7_PRIVATE void PH7_CompilerRestoreState(ph7_vm *pVm,ph7_gen_state *pSaved)
 	SyBlobRelease(&pGen->sErrBuf);
 	SyBlobRelease(&pGen->sFirstErr);
 	SyBlobRelease(&pGen->sNamespace);
-	SyHashRelease(&pGen->hUseImports);
-	SyHashRelease(&pGen->hUseFuncImports);
-	SyHashRelease(&pGen->hUseConstImports);
+	GenStateReleaseUseImports(&(*pGen));
 	GenStateReleaseSeenSymbols(&(*pGen));
 	/* Preserve the (possibly grown) shared intern tables across the restore. */
 	hVar = pGen->hVar;
