@@ -10080,6 +10080,44 @@ static void VmReleaseAbandonedOperands(ph7_vm *pVm,ph7_exception *pException)
 	}
 }
 /*
+ * The operands of the activations that run on pFrame, for an UNCAUGHT throw: php
+ * unwinds frame by frame before it reports one, each frame's temporaries first and
+ * then its locals, so the uncaught path (which drops each frame's locals) calls this
+ * for each frame just before. The same rules as above decide what an activation
+ * may give up; there is no owner to stop at, every activation is abandoned.
+ */
+static VmFrame * VmActivationFrame(VmFrame *pFrame)
+{
+	return pFrame ? VmSkipExceptionFrames(pFrame) : 0;
+}
+static void VmReleaseFrameOperands(ph7_vm *pVm,VmFrame *pFrame)
+{
+	VmExecLink *pLink;
+	int bInnermost = 1;
+	for( pLink = pVm->pExecLink ; pLink ; pLink = pLink->pPrev ){
+		VmExecState *pCur = pLink->pState;
+		VmCallFrame *pRec;
+		if( pCur == 0 || pLink->ppCallTop == 0 ){
+			break;
+		}
+		pRec = *pLink->ppCallTop;
+		if( VmActivationFrame(pRec ? pRec->sCall.pFrame : pCur->pEntryFrame) == pFrame ){
+			if( bInnermost && VmAtThrow(pCur) ){
+				VmReleaseActivationAbove(pCur,-1);
+			}else{
+				VmReleaseBelowHeld(pCur,-1);
+			}
+		}
+		bInnermost = 0;
+		for( ; pRec ; pRec = pRec->pPrev ){
+			VmFrame *pCallerFrame = pRec->pPrev ? pRec->pPrev->sCall.pFrame : pRec->sCaller.pEntryFrame;
+			if( VmActivationFrame(pCallerFrame) == pFrame ){
+				VmReleaseActivationAbove(&pRec->sCaller,-1);
+			}
+		}
+	}
+}
+/*
  * The same, behind the throw fence VmEndTryWalks puts up: a destructor those
  * releases run that throws is held back and answered (one reference), not
  * caught here.
@@ -10424,6 +10462,10 @@ Rethrow:
 				pVm->pFencedExc = 0;
 				pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
 				VmReleaseFrameSuspendedGenSteps(&(*pVm),pUf);
+				if( (pUf->iFlags & VM_FRAME_EXCEPTION) == 0 ){
+					/* its unfinished expressions' operands, before its locals */
+					VmReleaseFrameOperands(&(*pVm),pUf);
+				}
 				pT = pVm->pFencedExc;
 				pVm->nThrowFence = nFenceIn;
 				pVm->pFencedExc = pExcIn;
