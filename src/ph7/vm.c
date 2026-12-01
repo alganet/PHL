@@ -1025,6 +1025,18 @@ static void VmReleaseChunkRecords(ph7_vm *pVm,SySet *pByteCode,int nDepth)
 			aInfo[nInfo++] = aInstr[i].p3;
 		}else if( aInstr[i].iOp == PH7_OP_LOAD_EXCEPTION ){
 			aTry[nTry++] = aInstr[i].p3;
+		}else if( aInstr[i].iOp == PH7_OP_STATIC ){
+			/* A top-level static (a function's own carry no record): the unit's,
+			 * gone with it. Its value stays for whoever names it -- the frame the
+			 * statement ran in -- and goes when that frame does. */
+			ph7_vm_func_static_var *pStatic = (ph7_vm_func_static_var *)aInstr[i].p3;
+			aInstr[i].p3 = 0;
+			if( pStatic->nIdx != SXU32_HIGH ){
+				VmUnpinMemObjSlot(&(*pVm),pStatic->nIdx);
+				PH7_VmSlotReadopt(&(*pVm),pStatic->nIdx);
+			}
+			VmReleaseSubChunk(pVm,&pStatic->aByteCode,nDepth);
+			SyMemBackendFree(&pVm->sAllocator,pStatic);
 		}else if( aInstr[i].iOp == PH7_OP_SWITCH || aInstr[i].iOp == PH7_OP_MATCH ){
 			/* (the low bit tells a match from a switch: both are heap blocks) */
 			aSel[nSel++] = (void *)((char *)aInstr[i].p3 + (aInstr[i].iOp == PH7_OP_MATCH ? 1 : 0));

@@ -113,7 +113,7 @@ PH7_PRIVATE VmOpRc VmExecOpStatic(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 		/* A closure's copy takes a slot it gives back when it goes, so it reuses
 		 * one: an appended slot per closure per static is what the pool grew by.
 		 * A named function's static is reserved once. */
-		pObj = (pFunc && (pFunc->iFlags & VM_FUNC_CLOSURE)) ? PH7_ReserveMemObjIdx(&(*pVm),&nIdx)
+		pObj = ((pFunc && (pFunc->iFlags & VM_FUNC_CLOSURE)) || pInstr->p3) ? PH7_ReserveMemObjIdx(&(*pVm),&nIdx)
 			: VmReserveMemObj(&(*pVm),&nIdx);
 		if( pObj == 0 ){
 			VM_EXIT_BREAK;
@@ -139,7 +139,9 @@ PH7_PRIVATE VmOpRc VmExecOpStatic(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 		 * closure's own copy, a COUNTED pin the closure gives back when it goes
 		 * (VmFreeRuntimeClosure), so the value dies with it -- and a `use (&$s)`
 		 * of it elsewhere is one more count, not a free ride. */
-		if( pFunc && (pFunc->iFlags & VM_FUNC_CLOSURE) ){
+		if( (pFunc && (pFunc->iFlags & VM_FUNC_CLOSURE)) || pInstr->p3 ){
+			/* (a top-level static's unit gives its pin back when the unit is
+			 * released: VmReleaseChunkRecords) */
 			VmPinMemObjSlotCounted(&(*pVm),nIdx);
 		}else{
 			VmPinMemObjSlot(&(*pVm),nIdx);

@@ -4871,7 +4871,9 @@ PH7_PRIVATE sxi32 PH7_CompileStatic(ph7_gen_state *pGen)
 				SyString *pMName = &pGen->pIn[1].sData;
 				pMain = (ph7_vm_func_static_var *)SyMemBackendAlloc(&pGen->pVm->sAllocator,
 					sizeof(ph7_vm_func_static_var));
-				zDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,pMName->zString,pMName->nByte);
+				/* the interned spelling: the frame the statement runs in keys the
+				 * variable under it, and keeps it after the unit is gone */
+				zDup = (char *)PH7_GenInternVarName(&(*pGen),pMName);
 				if( pMain == 0 || zDup == 0 ){
 					PH7_GenCompileError(&(*pGen),E_ERROR,nLine,"Fatal, PH7 engine is running out of memory");
 					return SXERR_ABORT;
