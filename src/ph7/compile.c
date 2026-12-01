@@ -8241,6 +8241,11 @@ static sxi32 GenStateCompileAttrSpan(ph7_gen_state *pGen,ph7_trivia *pTrivia,SyS
 	}
 	SySetInit(pToken,&pGen->pVm->sAllocator,sizeof(SyToken));
 	PH7_TokenizePHP(zSpan,SyStringLength(&pTrivia->sText),pTrivia->nLine,pToken,0);
+	/* It lives as long as the program, and a group is usually a name or two:
+	 * keep its tokens, not the set's opening capacity (~280 bytes for one
+	 * token -- what made each eval() of an attributed closure cost half as
+	 * much again as php's). Before any pointer into it is taken. */
+	SySetShrinkToFit(pToken);
 	pIn = (SyToken *)SySetBasePtr(pToken);
 	pEnd = &pIn[SySetUsed(pToken)];
 	pSavedIn = pGen->pIn;
