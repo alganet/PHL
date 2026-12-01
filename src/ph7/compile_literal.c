@@ -570,6 +570,9 @@ PH7_PRIVATE sxi32 PH7_CompileNowDoc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	}
 	/* No processing is done here, simply a memcpy() operation */
 	PH7_MemObjInitFromString(pGen->pVm,pObj,pStr);
+	/* one slot per value, as for a quoted string: an eval() or include of the
+	 * same code took a fresh one on every compile */
+	nIdx = GenStateShareStrLiteral(&(*pGen),nIdx);
 	/* Emit the load constant instruction */
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nIdx,0,0);
 	/* Node successfully compiled */
@@ -1097,12 +1100,24 @@ static sxi32 GenStateCompileStringOffset(
 	return GenStateOffsetSyntaxError(&(*pGen),z,zKeyEnd,0,bHeredoc);
 }
 /*
+ * The literal piece of a double quoted/heredoc string being filled: its slot and
+ * the instruction loading it, so the finished piece can share the slot its value
+ * already has (GenStateStrPieceDone).
+ */
+typedef struct GenStrPiece GenStrPiece;
+struct GenStrPiece
+{
+	sxu32 nIdx;    /* Constant slot being filled */
+	sxu32 nInstr;  /* Its OP_LOADC */
+	int bOpen;     /* A piece is being filled */
+};
+/*
  * Reserve a new constant for a double quoted/heredoc string.
  */
-static ph7_value * GenStateNewStrObj(ph7_gen_state *pGen,sxi32 *pCount)
+static ph7_value * GenStateNewStrObj(ph7_gen_state *pGen,sxi32 *pCount,GenStrPiece *pPiece)
 {
 	ph7_value *pConstObj;
-	sxu32 nIdx = 0;
+	sxu32 nIdx = 0,nInstr = 0;
 	/* Reserve a new constant */
 	pConstObj = PH7_ReserveConstObj(pGen->pVm,&nIdx);
 	if( pConstObj == 0 ){
@@ -1112,8 +1127,32 @@ static ph7_value * GenStateNewStrObj(ph7_gen_state *pGen,sxi32 *pCount)
 	(*pCount)++;
 	PH7_MemObjInitFromString(pGen->pVm,pConstObj,0);
 	/* Emit the load constant instruction */
-	PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nIdx,0,0);
+	PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nIdx,0,&nInstr);
+	pPiece->nIdx = nIdx;
+	pPiece->nInstr = nInstr;
+	pPiece->bOpen = 1;
 	return pConstObj;
+}
+/*
+ * The piece is complete: one slot per value, as for a quoted string -- an eval()
+ * or include of the same code took a fresh one per piece on every compile. Done
+ * before anything else reserves a slot (an interpolated expression), so a fresh
+ * slot that turns out to be a duplicate is still the newest and goes back.
+ */
+static void GenStateStrPieceDone(ph7_gen_state *pGen,GenStrPiece *pPiece)
+{
+	sxu32 nIdx;
+	if( !pPiece->bOpen ){
+		return;
+	}
+	pPiece->bOpen = 0;
+	nIdx = GenStateShareStrLiteral(&(*pGen),pPiece->nIdx);
+	if( nIdx != pPiece->nIdx ){
+		VmInstr *pInstr = PH7_VmGetInstr(pGen->pVm,pPiece->nInstr);
+		if( pInstr && pInstr->iOp == PH7_OP_LOADC ){
+			pInstr->iP2 = nIdx;
+		}
+	}
 }
 /*
  * Compile a double quoted/heredoc string.
@@ -1284,6 +1323,7 @@ static sxi32 GenStateCompileString(ph7_gen_state *pGen,int bHeredoc)
 	SyString *pStr = &pGen->pIn->sData; /* Raw token value */
 	const char *zIn,*zCur,*zEnd;
 	ph7_value *pObj = 0;
+	GenStrPiece sPiece = {0,0,0};
 	sxi32 iCons;
 	sxi32 nInterp;   /* how many of iCons came from an interpolated EXPRESSION */
 	sxi32 rc;
@@ -1335,7 +1375,7 @@ static sxi32 GenStateCompileString(ph7_gen_state *pGen,int bHeredoc)
 		}
 		if( zIn > zCur ){
 			if( pObj == 0 ){
-				pObj = GenStateNewStrObj(&(*pGen),&iCons);
+				pObj = GenStateNewStrObj(&(*pGen),&iCons,&sPiece);
 				if( pObj == 0 ){
 					return SXERR_ABORT;
 				}
@@ -1350,7 +1390,7 @@ static sxi32 GenStateCompileString(ph7_gen_state *pGen,int bHeredoc)
 			sxu32 n;
 			zIn++;
 			if( pObj == 0 ){
-				pObj = GenStateNewStrObj(&(*pGen),&iCons);
+				pObj = GenStateNewStrObj(&(*pGen),&iCons,&sPiece);
 				if( pObj == 0 ){
 					return SXERR_ABORT;
 				}
@@ -1512,6 +1552,9 @@ static sxi32 GenStateCompileString(ph7_gen_state *pGen,int bHeredoc)
 			zIn += n;
 			continue;
 		}
+		/* an interpolation follows: the literal piece before it is complete */
+		GenStateStrPieceDone(&(*pGen),&sPiece);
+		pObj = 0;
 		if( zIn[0] == '{' ){
 			/* Curly syntax */
 			const char *zExpr;
@@ -1706,6 +1749,7 @@ static sxi32 GenStateCompileString(ph7_gen_state *pGen,int bHeredoc)
 		/* Invalidate the previously used constant */
 		pObj = 0;
 	}/*for(;;)*/
+	GenStateStrPieceDone(&(*pGen),&sPiece);
 	if( iCons > 1 ){
 		/* Concatenate all compiled constants */
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_CAT,iCons,0,0,0);
@@ -2961,15 +3005,12 @@ static sxi32 GenStateCompileSeqListBody(ph7_gen_state *pGen)
 		 * this position, which is what php's list assign says per position. */
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOAD,0,0,(void *)SyStringData(&sTmp),0);
 		{
-			ph7_value *pIdx;
+			/* the shared slot for that integer: a unit compiled again took a
+			 * fresh one per position on every compile */
 			sxu32 nConstIdx;
-			pIdx = PH7_ReserveConstObj(pGen->pVm,&nConstIdx);
-			if( pIdx == 0 ){
-				PH7_GenCompileError(&(*pGen),E_ERROR,pTarget->nLine,
-					"Fatal, PH7 engine is running out of memory");
+			if( GenStateIntLiteralSlot(&(*pGen),(sxi64)nIndex,&nConstIdx) != SXRET_OK ){
 				return SXERR_ABORT;
 			}
-			PH7_MemObjInitFromInt(pGen->pVm,pIdx,(sxi64)nIndex);
 			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,(sxi32)nConstIdx,0,0);
 		}
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOAD_IDX,1,
