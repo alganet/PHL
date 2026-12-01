@@ -7697,6 +7697,10 @@ struct phl_xmldoc {
 	                     * serializer, as php's per-document handlers are */
 	int bPreserveWS;    /* DOMDocument->preserveWhiteSpace */
 	int bFormatOutput;  /* DOMDocument->formatOutput */
+	sxu32 nHold;        /* Node handles (phl_domnode) naming this tree: every DOM wrapper's,
+	                     * the document object's, every SimpleXML element's. The last one
+	                     * given back frees the tree and this entry (PH7_LibxmlShellDrop),
+	                     * as php frees a document with its last node reference. */
 	phl_xmldoc *pNext;  /* Registry chain (pVm->pXmlDocs) */
 };
 /* One `<template>` element and the fragment holding what was parsed inside it.
@@ -7721,6 +7725,9 @@ PH7_PRIVATE void PH7_LibxmlVmReset(ph7_vm *pVm);
 PH7_PRIVATE void PH7_LibxmlVmRelease(ph7_vm *pVm);
 PH7_PRIVATE void PH7_LibxmlClearErrors(ph7_vm *pVm);
 PH7_PRIVATE phl_xmldoc * PH7_LibxmlNewDoc(ph7_vm *pVm,void *pXmlDocPtr);
+PH7_PRIVATE int PH7_LibxmlShellLive(ph7_vm *pVm,const phl_xmldoc *pShell);
+PH7_PRIVATE void PH7_LibxmlShellHold(phl_xmldoc *pShell);
+PH7_PRIVATE void PH7_LibxmlShellDrop(ph7_vm *pVm,phl_xmldoc *pShell);
 PH7_PRIVATE sxu32 PH7_LibxmlCaptureBegin(ph7_vm *pVm);
 PH7_PRIVATE sxu32 PH7_LibxmlCaptureBeginRaw(ph7_vm *pVm);
 /* libxml's printf-style (generic) channel into the VM's queue; userdata is the

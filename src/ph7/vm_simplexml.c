@@ -183,6 +183,31 @@ static int SxeMatch(ph7_class_instance *pObj,xmlNodePtr pNode)
 /* The receiver's document's attribute walk: over a modern-born document an
  * element's spelt xmlns declarations are attributes too, as php's modern tree
  * makes them (in the attribute map's order). */
+/* Free an element's handle, giving its hold on the tree back: the tree goes
+ * with the last handle naming it (PH7_LibxmlShellDrop). */
+static void SxeFreeRes(ph7_vm *pVm,phl_domnode *pRes)
+{
+	phl_xmldoc *pShell;
+	if( pRes == 0 ){
+		return;
+	}
+	pShell = pRes->pShell;
+	SyMemBackendFree(&pVm->sAllocator,pRes);
+	PH7_LibxmlShellDrop(&(*pVm),pShell);
+}
+/* ph7_class::xRelease for SimpleXMLElement (and, through the base chain, its
+ * subclasses): the object's own handle, which no other object shares -- a
+ * clone builds its own (SxeClone). */
+static void SxeRelease(ph7_vm *pVm,ph7_class_instance *pThis)
+{
+	ph7_value *pVal = PH7_NativeAttr(pThis,SXE_RES);
+	if( pVal && (pVal->iFlags & MEMOBJ_RES) && pVal->x.pOther ){
+		phl_domnode *pRes = (phl_domnode *)pVal->x.pOther;
+		pVal->x.pOther = 0;
+		MemObjSetType(pVal,MEMOBJ_NULL);
+		SxeFreeRes(&(*pVm),pRes);
+	}
+}
 static phl_xmldoc * SxeShellOf(ph7_class_instance *pObj)
 {
 	phl_domnode *pNd = SxeResOf(pObj);
@@ -407,6 +432,7 @@ static ph7_class_instance * SxeNew(ph7_vm *pVm,ph7_class *pClass,phl_xmldoc *pSh
 	}
 	pRes->pShell = pShell;
 	pRes->pNode = pNode;
+	PH7_LibxmlShellHold(pShell);
 	PH7_MemObjInit(pVm,&sVal);
 	sVal.x.pOther = pRes;
 	sVal.iFlags = MEMOBJ_RES;
@@ -2845,6 +2871,16 @@ static int SxeLoad(ph7_context *pCtx,int nArg,ph7_value **apArg,int bFile,
 		}
 		pRes->pShell = pShell;
 		pRes->pNode = pRoot;
+		PH7_LibxmlShellHold(pShell);
+		{
+			/* a second construction repoints the object: the handle it had goes */
+			ph7_value *pOld = PH7_NativeAttr(pInto,SXE_RES);
+			if( pOld && (pOld->iFlags & MEMOBJ_RES) && pOld->x.pOther ){
+				SxeFreeRes(pVm,(phl_domnode *)pOld->x.pOther);
+				pOld->x.pOther = 0;
+				MemObjSetType(pOld,MEMOBJ_NULL);
+			}
+		}
 		PH7_MemObjInit(pVm,&sVal);
 		sVal.x.pOther = pRes;
 		sVal.iFlags = MEMOBJ_RES;
@@ -3067,6 +3103,7 @@ static void SxeClone(ph7_vm *pVm,ph7_class_instance *pCopy,ph7_class_instance *p
 	}
 	pRes->pShell = pShell;
 	pRes->pNode = pNew;
+	PH7_LibxmlShellHold(pShell);
 	PH7_MemObjInit(pVm,&sVal);
 	sVal.x.pOther = pRes;
 	sVal.iFlags = MEMOBJ_RES;
@@ -3248,6 +3285,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallSimpleXml(ph7_vm *pVm)
 			pClass->xClone = SxeClone;
 			pClass->xBool = SxeBool;
 			pClass->xCmp = SxeCmp;
+			pClass->xRelease = SxeRelease;
 		}
 		PH7_NativeClassInstallPropHook(&(*pVm),"SimpleXMLElement",SxePropHook);
 	}

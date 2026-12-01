@@ -82,6 +82,7 @@ PH7_PRIVATE void PH7_Html5RegisterIds(xmlDocPtr pDoc,xmlNodePtr pRoot,int bInTem
 /* The two slots every wrapper carries, and the document's identity cache. */
 #define DOM_RES   "__res"
 #define DOM_DOC   "__doc"
+static ph7_class_instance * DomDocOf(ph7_class_instance *pObj);
 #define DOM_NODES "__nodes"
 /* The base-class => user-class table registerNodeClass writes (defined here
  * because the document CLONE, far above it, carries the table across). */
@@ -415,10 +416,61 @@ static void DomModTouch(ph7_context *pCtx,int iHow)
 static ph7_class_instance * DomThisDoc(ph7_context *pCtx)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
-	return pThis ? PH7_NativeAttrObj(pThis,DOM_DOC) : 0;
+	return pThis ? DomDocOf(pThis) : 0;
 }
-/* A fresh handle onto one node of pShell's tree. Freed with the VM allocator. */
+/*
+ * The document object an instance belongs to: its DOM_DOC slot. A document
+ * object -- and a wrapper standing in limbo as its own owner -- is its OWN
+ * document, and says so with an integer mark instead of a reference to itself:
+ * a self-reference kept the object's count from ever reaching zero (a
+ * DOMDocument was freed only at the end of the run, its tree with it, and a
+ * subclass's __destruct ran there), and an uncounted object slot would mislead
+ * the cycle collector, which counts every object slot as an edge.
+ */
+static ph7_class_instance * DomDocOf(ph7_class_instance *pObj)
+{
+	ph7_value *pVal = pObj ? PH7_NativeAttr(pObj,DOM_DOC) : 0;
+	if( pVal == 0 ){
+		return 0;
+	}
+	if( pVal->iFlags & MEMOBJ_OBJ ){
+		return (ph7_class_instance *)pVal->x.pOther;
+	}
+	if( (pVal->iFlags & MEMOBJ_INT) && pVal->x.iVal == 1 ){
+		return pObj;
+	}
+	return 0;
+}
+/* Mark an instance as its own document (see DomDocOf). */
+static void DomSetDocSelf(ph7_vm *pVm,ph7_class_instance *pObj)
+{
+	PH7_NativeSetAttrInt(&(*pVm),pObj,DOM_DOC,1);
+}
+/* Point an instance at its document: a reference, or the self mark. */
+static void DomSetDoc(ph7_vm *pVm,ph7_class_instance *pObj,ph7_class_instance *pDoc)
+{
+	if( pDoc == pObj ){
+		DomSetDocSelf(&(*pVm),pObj);
+	}else{
+		PH7_NativeSetAttrObj(&(*pVm),pObj,DOM_DOC,pDoc);
+	}
+}
+/* A fresh handle onto one node of pShell's tree, which it holds: the tree
+ * lives while any handle naming it does (PH7_LibxmlShellDrop when it goes). */
 static phl_domnode * DomNewRes(ph7_vm *pVm,phl_xmldoc *pShell,void *pNode)
+{
+	phl_domnode *pWrap = (phl_domnode *)SyMemBackendAlloc(&pVm->sAllocator,sizeof(phl_domnode));
+	if( pWrap ){
+		pWrap->pShell = pShell;
+		pWrap->pNode = pNode;
+		PH7_LibxmlShellHold(pShell);
+	}
+	return pWrap;
+}
+/* ...one that does NOT hold the tree: a namespace declaration's handle, which
+ * the document's identity cache owns and every DOMNameSpaceNode on it shares --
+ * those objects keep the document object, and it the tree. */
+static phl_domnode * DomNewResUnheld(ph7_vm *pVm,phl_xmldoc *pShell,void *pNode)
 {
 	phl_domnode *pWrap = (phl_domnode *)SyMemBackendAlloc(&pVm->sAllocator,sizeof(phl_domnode));
 	if( pWrap ){
@@ -426,6 +478,28 @@ static phl_domnode * DomNewRes(ph7_vm *pVm,phl_xmldoc *pShell,void *pNode)
 		pWrap->pNode = pNode;
 	}
 	return pWrap;
+}
+/* Free a handle DomNewRes made, giving its hold on the tree back. */
+static void DomFreeRes(ph7_vm *pVm,phl_domnode *pRes)
+{
+	phl_xmldoc *pShell;
+	if( pRes == 0 ){
+		return;
+	}
+	pShell = pRes->pShell;
+	SyMemBackendFree(&pVm->sAllocator,pRes);
+	PH7_LibxmlShellDrop(&(*pVm),pShell);
+}
+/* Point a handle at another tree, moving its hold with it. */
+static void DomResMoveShell(ph7_vm *pVm,phl_domnode *pRes,phl_xmldoc *pShell)
+{
+	phl_xmldoc *pWas = pRes->pShell;
+	if( pWas == pShell ){
+		return;
+	}
+	PH7_LibxmlShellHold(pShell);
+	pRes->pShell = pShell;
+	PH7_LibxmlShellDrop(&(*pVm),pWas);
 }
 /* Store a handle in an instance's $__res slot. */
 static void DomSetRes(ph7_vm *pVm,ph7_class_instance *pObj,phl_domnode *pRes)
@@ -463,10 +537,18 @@ static void DomDocRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 	ph7_value *pVal = PH7_NativeAttr(pThis,DOM_RES);
 	phl_domnode *pNd = pVal && (pVal->iFlags & MEMOBJ_RES)
 		? (phl_domnode *)pVal->x.pOther : 0;
-	(void)pVm;
-	if( pNd && pNd->pShell && pNd->pShell->pDocObj == (void *)pThis ){
+	if( pNd == 0 ){
+		return;
+	}
+	if( PH7_LibxmlShellLive(&(*pVm),pNd->pShell) && pNd->pShell->pDocObj == (void *)pThis ){
 		pNd->pShell->pDocObj = 0;
 	}
+	/* ...and give its own handle back: nothing else names it, and the tree goes
+	 * with the last handle (a node wrapper holds the document object, so none
+	 * is left by now) */
+	pVal->x.pOther = 0;
+	MemObjSetType(pVal,MEMOBJ_NULL);
+	DomFreeRes(&(*pVm),pNd);
 }
 /*
  * The document's identity cache, materialized and separated from any copy that
@@ -823,7 +905,7 @@ static ph7_class_instance * DomWrapAs(ph7_vm *pVm,ph7_class_instance *pDoc,
 		return 0;
 	}
 	DomSetRes(&(*pVm),pObj,pRes);
-	PH7_NativeSetAttrObj(&(*pVm),pObj,DOM_DOC,pDoc);
+	DomSetDoc(&(*pVm),pObj,pDoc);
 	DomNodeMarkHeld(pNode,pObj);
 	/* The entry is the POINTER and no reference (an xmlNs handle, which shares
 	 * this table, is a MEMOBJ_RES: the two never key the same address). The
@@ -877,7 +959,7 @@ PH7_PRIVATE ph7_class_instance * PH7_DomWrapForeign(ph7_vm *pVm,phl_xmldoc *pShe
 		PH7_NativeSetAttrInt(&(*pVm),pDoc,DOM_DFLAGS,
 			bModern ? (DOM_F_DEFAULT|DOM_F_MODERN) : DOM_F_DEFAULT);
 		DomSetRes(&(*pVm),pDoc,pRes);          /* ...which records pShell->pDocObj */
-		PH7_NativeSetAttrObj(&(*pVm),pDoc,DOM_DOC,pDoc);
+		DomSetDoc(&(*pVm),pDoc,pDoc);
 	}
 	return DomWrapAs(&(*pVm),pDoc,pShell,(xmlNodePtr)pNode,bModern);
 }
@@ -929,7 +1011,7 @@ static ph7_class_instance * DomObjArgDoc(ph7_value *pVal)
 	if( pVal == 0 || (pVal->iFlags & MEMOBJ_OBJ) == 0 ){
 		return 0;
 	}
-	return PH7_NativeAttrObj((ph7_class_instance *)pVal->x.pOther,DOM_DOC);
+	return DomDocOf((ph7_class_instance *)pVal->x.pOther);
 }
 /* The slot a DOMNameSpaceNode carries beside its own two: the element that
  * MAKES the declaration, which is php's parentNode for one. */
@@ -974,6 +1056,19 @@ static void DomOrphanRemove(phl_xmldoc *pShell,xmlNodePtr pNode)
 static void DomDetach(phl_xmldoc *pShell,xmlNodePtr pNode)
 {
 	if( pNode->parent ){
+		if( pNode->type == XML_ENTITY_DECL && pNode->parent->type == XML_DTD_NODE ){
+			/* An entity declaration is ALSO in its DTD's table, which libxml
+			 * 2.9's unlink leaves alone: the document would free it from
+			 * there with its DTD while whoever took the node holds it. */
+			xmlEntityPtr pEnt = (xmlEntityPtr)pNode;
+			xmlDtdPtr pDtd = (xmlDtdPtr)pNode->parent;
+			xmlHashTablePtr pTable = (pEnt->etype == XML_INTERNAL_PARAMETER_ENTITY
+				|| pEnt->etype == XML_EXTERNAL_PARAMETER_ENTITY)
+				? (xmlHashTablePtr)pDtd->pentities : (xmlHashTablePtr)pDtd->entities;
+			if( pTable && pEnt->name && xmlHashLookup(pTable,pEnt->name) == (void *)pEnt ){
+				xmlHashRemoveEntry(pTable,pEnt->name,0);
+			}
+		}
 		xmlUnlinkNode(pNode);
 	}else{
 		DomOrphanRemove(pShell,pNode);
@@ -1206,7 +1301,7 @@ static void DomNodeRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 	if( pNd == 0 ){
 		return;
 	}
-	pCache = DomCache(&(*pVm),PH7_NativeAttrObj(pThis,DOM_DOC));
+	pCache = DomCache(&(*pVm),DomDocOf(pThis));
 	if( pNode && DomShellLive(&(*pVm),pNd->pShell) && DomNodeHeldBy(pNode,pThis) ){
 		ph7_hashmap_node *pEntry = 0;
 		ph7_value sKey;
@@ -1234,9 +1329,9 @@ static void DomNodeRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 			DomFreeDetached(&(*pVm),pCache,pNd->pShell,pNode);
 		}
 	}
-	SyMemBackendFree(&pVm->sAllocator,pNd);
 	pVal->x.pOther = 0;
 	MemObjSetType(pVal,MEMOBJ_NULL);
+	DomFreeRes(&(*pVm),pNd);
 }
 /* Raw child-list splicing (no text-node merging -- DOM/php semantics) */
 static void DomLinkLast(xmlNodePtr pParent,xmlNodePtr pChild)
@@ -1675,7 +1770,7 @@ static void DomAdoptIntoRecv(ph7_context *pCtx,ph7_value *pArgVal,phl_domnode *p
 	if( pArgNd->pShell != pRecv->pShell ){
 		DomOrphanRemove(pArgNd->pShell,pNode);
 		DomOrphanAdd(pRecv->pShell,pNode);
-		pArgNd->pShell = pRecv->pShell;
+		DomResMoveShell(pVm,pArgNd,pRecv->pShell);
 	}
 	DomAdoptWrappers(pVm,pSrcHolder,pDstHolder,pRecv->pShell,pNode);
 }
@@ -2694,7 +2789,7 @@ static int DomNodesConvert(ph7_context *pCtx,phl_xmldoc *pShell,xmlNodePtr pPare
 		pSrcHolder = DomObjArgDoc(apArg[i]);
 		if( pSrcHolder != pDstHolder ){
 			DomAdoptWrappers(pCtx->pVm,pSrcHolder,pDstHolder,pShell,pNode);
-			pNd->pShell = pShell;
+			DomResMoveShell(pCtx->pVm,pNd,pShell);
 		}
 		if( pNode->type == XML_DOCUMENT_NODE || pNode->type == XML_HTML_DOCUMENT_NODE
 		 || pNode->type == XML_ATTRIBUTE_NODE ){
@@ -3795,7 +3890,7 @@ static int DomCloneDocument(ph7_context *pCtx,phl_domnode *pNd,int bDeep)
 	DomSetRes(pVm,pObj,pRes);
 	/* The copy writes the way its source does (php copies the handlers). */
 	pShell->bModernBorn = pNd->pShell ? pNd->pShell->bModernBorn : 0;
-	PH7_NativeSetAttrObj(pVm,pObj,DOM_DOC,pObj);
+	DomSetDoc(pVm,pObj,pObj);
 	if( pThis ){
 		ph7_value *pFrom,*pTo;
 		/* ...and the registerNodeClass table, which php's copy answers too --
@@ -3913,7 +4008,7 @@ static void DomInstanceClone(ph7_vm *pVm,ph7_class_instance *pClone,ph7_class_in
 {
 	phl_domnode *pNd = DomResOf(pSrc);
 	xmlNodePtr pNode = pNd ? (xmlNodePtr)pNd->pNode : 0;
-	ph7_class_instance *pDoc = PH7_NativeAttrObj(pClone,DOM_DOC);
+	ph7_class_instance *pDoc = DomDocOf(pClone);
 	xmlNodePtr pCopy;
 	phl_domnode *pRes;
 	/* The parked `children` and `classList` are the SOURCE's: the slot copy
@@ -3985,7 +4080,7 @@ static void DomInstanceCloneDoc(ph7_vm *pVm,ph7_class_instance *pClone,ph7_class
 	 * the SOURCE's, so the copy's documentElement would have answered the
 	 * original document as its owner. (The directive slots the copy carried
 	 * across are php's answer and stay.) */
-	PH7_NativeSetAttrObj(&(*pVm),pClone,DOM_DOC,pClone);
+	DomSetDoc(&(*pVm),pClone,pClone);
 	DomSetSlotNull(&(*pVm),pClone,DOM_NODES,sizeof(DOM_NODES)-1);
 	{
 		/* php copies a document's FILLED `children` slot by value (only the
@@ -4051,7 +4146,7 @@ static int DomCtorInstall(ph7_context *pCtx,xmlNodePtr pNode)
 	}
 	DomOrphanAdd(pShell,pNode);
 	DomSetRes(pVm,pThis,pRes);
-	PH7_NativeSetAttrObj(pVm,pThis,DOM_DOC,pThis);
+	DomSetDoc(pVm,pThis,pThis);
 	DomCacheStore(pVm,pThis,pNode,pThis);
 	return PH7_OK;
 }
@@ -5541,7 +5636,7 @@ static void DomAttrDispose(ph7_context *pCtx,phl_domnode *pNd,xmlAttrPtr pAttr)
 	ph7_hashmap *pCache;
 	DomAttrGoing((xmlNodePtr)pAttr);
 	xmlUnlinkNode((xmlNodePtr)pAttr);
-	pCache = DomCache(&(*pVm),PH7_NativeAttrObj(PH7_ContextThis(pCtx),DOM_DOC));
+	pCache = DomCache(&(*pVm),DomDocOf(PH7_ContextThis(pCtx)));
 	if( pAttr->_private || pCache == 0 ){
 		DomOrphanAdd(pNd->pShell,(xmlNodePtr)pAttr);
 		return;
@@ -6748,7 +6843,7 @@ static phl_domnode * DomNsRes(ph7_vm *pVm,ph7_class_instance *pDoc,phl_xmldoc *p
 	phl_domnode *pRes;
 	ph7_value sKey,sVal;
 	if( pCache == 0 ){
-		return DomNewRes(&(*pVm),pShell,pNs);
+		return DomNewResUnheld(&(*pVm),pShell,pNs);
 	}
 	PH7_MemObjInitFromInt(&(*pVm),&sKey,(sxi64)(sxuptr)pNs);
 	if( PH7_HashmapLookup(pCache,&sKey,&pEntry) == SXRET_OK && pEntry ){
@@ -6758,7 +6853,7 @@ static phl_domnode * DomNsRes(ph7_vm *pVm,ph7_class_instance *pDoc,phl_xmldoc *p
 			return (phl_domnode *)pHit->x.pOther;
 		}
 	}
-	pRes = DomNewRes(&(*pVm),pShell,pNs);
+	pRes = DomNewResUnheld(&(*pVm),pShell,pNs);
 	if( pRes ){
 		PH7_MemObjInit(&(*pVm),&sVal);
 		sVal.x.pOther = pRes;
@@ -6789,7 +6884,7 @@ static ph7_class_instance * DomNewNsNode(ph7_vm *pVm,ph7_class_instance *pDoc,
 		return 0;
 	}
 	DomSetRes(&(*pVm),pObj,pRes);
-	PH7_NativeSetAttrObj(&(*pVm),pObj,DOM_DOC,pDoc);
+	DomSetDoc(&(*pVm),pObj,pDoc);
 	PH7_NativeSetAttrObj(&(*pVm),pObj,DOM_NS_OWNER,pOwn);
 	if( pOwn ){
 		PH7_ClassInstanceUnref(pOwn);   /* the slot took its own */
@@ -8729,7 +8824,7 @@ DOM_METHOD(vm_builtin_DOMDocument_construct)
 		return PH7_ContextMemoryError(pCtx);
 	}
 	DomSetRes(pVm,pThis,pRes);
-	PH7_NativeSetAttrObj(pVm,pThis,DOM_DOC,pThis);
+	DomSetDoc(pVm,pThis,pThis);
 	return PH7_OK;
 }
 /*
@@ -9219,15 +9314,18 @@ static int DomInstallParsed(ph7_context *pCtx,ph7_class_instance *pThis,xmlDocPt
 		/* a document whose constructor never ran (newInstanceWithoutConstructor,
 		 * a subclass that skips the parent's) names itself as its nodes' owner
 		 * here, as the constructor would have */
-		ph7_value *pDocAttr = PH7_NativeAttr(pThis,DOM_DOC);
-		if( pDocAttr == 0 || (pDocAttr->iFlags & MEMOBJ_OBJ) == 0 ){
-			PH7_NativeSetAttrObj(pVm,pThis,DOM_DOC,pThis);
+		if( DomDocOf(pThis) == 0 ){
+			DomSetDocSelf(pVm,pThis);
 		}
 	}
 	pNodes = PH7_NativeAttr(pThis,DOM_NODES);
 	if( pNodes ){
 		PH7_MemObjRelease(pNodes);
 		PH7_MemObjToHashmap(pNodes);
+	}
+	if( pWas && pWas != pRes ){
+		/* the old tree's handle: its surviving wrappers hold their own */
+		DomFreeRes(pVm,pWas);
 	}
 	return 1;
 }
@@ -11583,12 +11681,18 @@ static void DomAdoptWrapper(ph7_vm *pVm,ph7_hashmap *pFrom,ph7_hashmap *pTo,
 		ph7_value sVal;
 		PH7_MemObjInitFromInt(&(*pVm),&sVal,(sxi64)(sxuptr)pObj);
 		PH7_HashmapInsert(pTo,&sKey,&sVal);
+		/* the old entry first: re-pointing the wrapper may drop the last
+		 * reference to the source document, and its cache with it */
+		PH7_HashmapUnlinkNode(pEntry,TRUE);
+		pEntry = 0;
 		if( pRes ){
-			pRes->pShell = pDstShell;
+			DomResMoveShell(&(*pVm),pRes,pDstShell);
 		}
-		PH7_NativeSetAttrObj(&(*pVm),pObj,DOM_DOC,pDstDoc);
+		DomSetDoc(&(*pVm),pObj,pDstDoc);
 	}
-	PH7_HashmapUnlinkNode(pEntry,TRUE);
+	if( pEntry ){
+		PH7_HashmapUnlinkNode(pEntry,TRUE);
+	}
 	PH7_MemObjRelease(&sKey);
 }
 /* ...for every node of the adopted subtree, attributes and their text included:
@@ -11602,6 +11706,11 @@ static void DomAdoptWrappers(ph7_vm *pVm,ph7_class_instance *pSrcDoc,
 	if( pFrom == 0 || pTo == 0 || pFrom == pTo ){
 		return;
 	}
+	/* The source document stays for the walk: each wrapper that moves gives
+	 * back its reference to it, and the last one would free the cache this
+	 * walk reads. The node has already left the source (DomDetach), so the
+	 * document may go when this reference does. */
+	pSrcDoc->iRef++;
 	while( pCur ){
 		DomAdoptWrapper(&(*pVm),pFrom,pTo,pDstDoc,pDstShell,pCur);
 		if( pCur->type == XML_ELEMENT_NODE ){
@@ -11616,6 +11725,7 @@ static void DomAdoptWrappers(ph7_vm *pVm,ph7_class_instance *pSrcDoc,
 		}
 		pCur = DomWalkNext(pCur,pNode);
 	}
+	PH7_ClassInstanceUnref(pSrcDoc);
 }
 /*
  * DOMDocument::adoptNode(DOMNode $node): DOMNode|false
@@ -11651,6 +11761,15 @@ static void DomAdoptWrappers(ph7_vm *pVm,ph7_class_instance *pSrcDoc,
  * the ID table entries with the node. (A CONSTRUCTED node has no document and
  * no dictionary at all, and xmlSetTreeDoc IS its whole move.)
  */
+/* A string a dictionary owns, as a copy of its own (else unchanged): what a
+ * node leaving that dictionary's document must carry instead. */
+static xmlChar * DomUndictString(xmlDictPtr pDict,const xmlChar *z)
+{
+	if( z != 0 && pDict != 0 && xmlDictOwns(pDict,z) == 1 ){
+		return xmlStrdup(z);
+	}
+	return (xmlChar *)z;
+}
 static void DomAdoptMove(ph7_vm *pVm,phl_xmldoc *pSrcShell,ph7_class_instance *pSrcDoc,
 	ph7_class_instance *pDstDoc,phl_xmldoc *pDstShell,xmlNodePtr pNode,const char *zFn)
 {
@@ -11673,6 +11792,25 @@ static void DomAdoptMove(ph7_vm *pVm,phl_xmldoc *pSrcShell,ph7_class_instance *p
 			xmlDocPtr pFrom = pNode->doc;
 			xmlDOMWrapAdoptNode(0,pFrom,pNode,pDst,0,0);
 			DomAdoptFixup(pFrom,pDst,pNode);
+			if( pNode->type == XML_ENTITY_DECL && pNode->doc != pDst ){
+				/* libxml's re-homing passes an entity declaration over: it
+				 * belongs to the receiver now, and a free of the source must
+				 * not be what its document pointer still names. Its other
+				 * strings come off the source's dictionary first (newer libxml
+				 * interns more of them and re-homes none), or the receiver's
+				 * free of it would free what that dictionary owns. */
+				xmlEntityPtr pEnt = (xmlEntityPtr)pNode;
+				if( pFrom && pFrom->dict ){
+					xmlDictPtr pSrcDict = pFrom->dict;
+					pEnt->name = DomUndictString(pSrcDict,pEnt->name);
+					pEnt->content = DomUndictString(pSrcDict,pEnt->content);
+					pEnt->orig = DomUndictString(pSrcDict,pEnt->orig);
+					pEnt->ExternalID = DomUndictString(pSrcDict,pEnt->ExternalID);
+					pEnt->SystemID = DomUndictString(pSrcDict,pEnt->SystemID);
+					pEnt->URI = DomUndictString(pSrcDict,pEnt->URI);
+				}
+				xmlSetTreeDoc(pNode,pDst);
+			}
 			PH7_LibxmlCaptureEnd(pVm,nMark,zFn);
 		}
 		if( zKeepHref ){
@@ -13611,7 +13749,7 @@ static int DomListCount(ph7_class_instance *pList)
 		PH7_NativeAttrStr(pList,DNL_URI,&zUri,&nUri);
 	}
 	DomGebtnWalk((xmlNodePtr)pOwner->pNode,zUri,nUri,zName,nName,
-		nUri < 0 && DomDocFlag(PH7_NativeAttrObj(pList,DOM_DOC),DOM_F_MODERN),-1,&iCount);
+		nUri < 0 && DomDocFlag(DomDocOf(pList),DOM_F_MODERN),-1,&iCount);
 	return iCount;
 }
 /* The wrapper at one index, or NULL past the end. BORROWED, like every wrap. */
@@ -13625,7 +13763,7 @@ static ph7_class_instance * DomListItem(ph7_vm *pVm,ph7_class_instance *pList,in
 	if( pList == 0 || iIndex < 0 ){
 		return 0;
 	}
-	pDoc = PH7_NativeAttrObj(pList,DOM_DOC);
+	pDoc = DomDocOf(pList);
 	if( PH7_NativeAttrInt(pList,DNL_KIND) == DNL_SNAP ){
 		ph7_hashmap *pMap = DomListSnap(pList);
 		ph7_hashmap_node *pEntry = 0;
@@ -13689,7 +13827,7 @@ static ph7_class_instance * DomNewCollection(ph7_vm *pVm,const char *zClass,
 		return 0;
 	}
 	PH7_NativeSetAttrInt(&(*pVm),pObj,DNL_KIND,iKind);
-	PH7_NativeSetAttrObj(&(*pVm),pObj,DOM_DOC,pDoc);
+	DomSetDoc(&(*pVm),pObj,pDoc);
 	if( pOwnerObj ){
 		PH7_NativeSetAttrObj(&(*pVm),pObj,DNL_OWNER,pOwnerObj);
 	}
@@ -13903,7 +14041,7 @@ static ph7_class_instance * DomMapItem(ph7_vm *pVm,ph7_class_instance *pMap,int 
 			? DomMapNodeAt(pOwner->pShell,(xmlNodePtr)pOwner->pNode,iIndex)
 			: (xmlNodePtr)DomAttrAt((xmlNodePtr)pOwner->pNode,iIndex);
 	}
-	return DomWrap(&(*pVm),PH7_NativeAttrObj(pMap,DOM_DOC),pOwner->pShell,pNode);
+	return DomWrap(&(*pVm),DomDocOf(pMap),pOwner->pShell,pNode);
 }
 static int DomMapCount(ph7_class_instance *pMap)
 {
@@ -13950,7 +14088,7 @@ DOM_METHOD(vm_builtin_DOMNamedNodeMap_item)
  * live view reads its own. */
 static int DomMapModern(ph7_class_instance *pMap)
 {
-	return pMap != 0 && DomDocFlag(PH7_NativeAttrObj(pMap,DOM_DOC),DOM_F_MODERN);
+	return pMap != 0 && DomDocFlag(DomDocOf(pMap),DOM_F_MODERN);
 }
 static ph7_class_instance * DomMapNamedIn(ph7_vm *pVm,ph7_class_instance *pMap,
 	phl_domnode *pOwner,const char *zName);
@@ -13965,7 +14103,7 @@ static ph7_class_instance * DomMapNamed(ph7_vm *pVm,ph7_class_instance *pMap,con
 	SyBlobInit(&sFold,&pVm->sAllocator);
 	if( !DomMapIsTable(pMap) && DomMapModern(pMap)
 	 && DomNodeIsHtmlNs((xmlNodePtr)pOwner->pNode)
-	 && DomDocFlag(PH7_NativeAttrObj(pMap,DOM_DOC),DOM_F_HTML) ){
+	 && DomDocFlag(DomDocOf(pMap),DOM_F_HTML) ){
 		/* The map's by-name door folds as the element's does: an HTML
 		 * element in an HTML document is asked in ASCII lowercase, so
 		 * `getNamedItem('FOO:BAR')` and `$attributes['XmLnS:foo']` find
@@ -14002,7 +14140,7 @@ static ph7_class_instance * DomMapNamedIn(ph7_vm *pVm,ph7_class_instance *pMap,
 	if( pHit == 0 ){
 		return 0;
 	}
-	return DomWrap(&(*pVm),PH7_NativeAttrObj(pMap,DOM_DOC),pOwner->pShell,pHit);
+	return DomWrap(&(*pVm),DomDocOf(pMap),pOwner->pShell,pHit);
 }
 /* DOMNamedNodeMap::getNamedItem(string $qualifiedName): ?DOMAttr */
 DOM_METHOD(vm_builtin_DOMNamedNodeMap_getNamedItem)
@@ -14061,7 +14199,7 @@ DOM_METHOD(vm_builtin_DOMNamedNodeMap_getNamedItemNS)
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
-	return DomResultOwned(pCtx,DomWrap(pCtx->pVm,PH7_NativeAttrObj(pThis,DOM_DOC),
+	return DomResultOwned(pCtx,DomWrap(pCtx->pVm,DomDocOf(pThis),
 		pOwner->pShell,pHit));
 }
 static int DomMapProp(ph7_context *pCtx,const char *zName)
@@ -14463,7 +14601,7 @@ static int DomIterLinkedNext(ph7_vm *pVm,ph7_class_instance *pIt,int bNamed)
 			return 0;
 		}
 	}else if( PH7_NativeAttrInt(pSrc,DNL_KIND) != DNL_CHILD
-	 || DomDocFlag(PH7_NativeAttrObj(pSrc,DOM_DOC),DOM_F_MODERN) ){
+	 || DomDocFlag(DomDocOf(pSrc),DOM_F_MODERN) ){
 		return 0;
 	}
 	pCurObj = PH7_NativeAttrObj(pIt,PH7_NATIVE_IT_CUR);
@@ -14474,7 +14612,7 @@ static int DomIterLinkedNext(ph7_vm *pVm,ph7_class_instance *pIt,int bNamed)
 	iPos = PH7_NativeAttrInt(pIt,PH7_NATIVE_IT_POS) + 1;
 	PH7_NativeSetAttrInt(&(*pVm),pIt,PH7_NATIVE_IT_POS,iPos);
 	pNext = ((xmlNodePtr)pCurNd->pNode)->next;
-	pNextObj = pNext ? DomWrap(&(*pVm),PH7_NativeAttrObj(pSrc,DOM_DOC),pCurNd->pShell,pNext) : 0;
+	pNextObj = pNext ? DomWrap(&(*pVm),DomDocOf(pSrc),pCurNd->pShell,pNext) : 0;
 	if( pNextObj == 0 ){
 		PH7_NativeSetAttrBool(&(*pVm),pIt,PH7_NATIVE_IT_DONE,1);
 		return 1;
@@ -16265,7 +16403,7 @@ static ph7_class_instance * DomXPathForeignWrap(ph7_vm *pVm,xmlNodePtr pNode)
 		}
 		pHeld = (ph7_class_instance *)pUp->_private;
 		pHeldNd = DomResOf(pHeld);
-		pHeldDoc = PH7_NativeAttrObj(pHeld,DOM_DOC);
+		pHeldDoc = DomDocOf(pHeld);
 		if( pHeldNd == 0 || pHeldNd->pShell == 0 || pHeldDoc == 0 ){
 			return 0;
 		}
@@ -17263,8 +17401,8 @@ static void DomSeverHeld(ph7_vm *pVm,ph7_hashmap *pCache,xmlNodePtr pNode)
 		PH7_MemObjRelease(&sKey);
 	}
 	DomClearParked(&(*pVm),pObj);
-	SyMemBackendFree(&pVm->sAllocator,pNd);
 	DomSetSlotNull(&(*pVm),pObj,DOM_RES,sizeof(DOM_RES)-1);
+	DomFreeRes(&(*pVm),pNd);
 }
 /* ...and a DOMNameSpaceNode standing on one of pElem's declarations: the
  * handle every such object shares (the identity cache's xmlNs entry) takes a
@@ -17580,7 +17718,7 @@ static ph7_class_instance * DomLimboWrap(ph7_vm *pVm,int bModern,xmlNodePtr pNod
 	}
 	DomOrphanAdd(pShell,pNode);
 	DomSetRes(&(*pVm),pObj,pRes);
-	PH7_NativeSetAttrObj(&(*pVm),pObj,DOM_DOC,pObj);
+	DomSetDoc(&(*pVm),pObj,pObj);
 	DomCacheStore(&(*pVm),pObj,pNode,pObj);
 	return pObj;
 }
@@ -17732,7 +17870,7 @@ DOM_METHOD(vm_builtin_DOMImplementation_createDocument)
 		return PH7_ContextMemoryError(pCtx);
 	}
 	DomSetRes(pVm,pObj,pRes);
-	PH7_NativeSetAttrObj(pVm,pObj,DOM_DOC,pObj);
+	DomSetDoc(pVm,pObj,pObj);
 	if( pDtd ){
 		/* The doctype MOVES: it leaves the limbo shell for this document's
 		 * tree, and every wrapper of it -- its own and its declarations' --
@@ -18057,9 +18195,8 @@ static void DomResultXmlStr(ph7_context *pCtx,const xmlChar *zVal)
 static int DomThisModern(ph7_context *pCtx)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
-	ph7_value *pDoc = pThis ? PH7_NativeAttr(pThis,DOM_DOC) : 0;
-	return pDoc != 0 && (pDoc->iFlags & MEMOBJ_OBJ) != 0
-		&& DomDocFlag((ph7_class_instance *)pDoc->x.pOther,DOM_F_MODERN);
+	ph7_class_instance *pDoc = DomDocOf(pThis);
+	return pDoc != 0 && DomDocFlag(pDoc,DOM_F_MODERN);
 }
 /*
  * The five names php 8.4's document has that the 2004 one does not: the WHATWG
@@ -23618,7 +23755,7 @@ static ph7_class_instance * DomNewModernDoc(ph7_context *pCtx,xmlDocPtr pDoc)
 	}
 	PH7_NativeSetAttrInt(pVm,pThis,DOM_DFLAGS,DOM_F_DEFAULT|DOM_F_MODERN);
 	DomSetRes(pVm,pThis,pRes);
-	PH7_NativeSetAttrObj(pVm,pThis,DOM_DOC,pThis);
+	DomSetDoc(pVm,pThis,pThis);
 	return pThis;
 }
 /*
@@ -26170,7 +26307,7 @@ static ph7_class_instance * DomNewHtmlDoc(ph7_context *pCtx,xmlDocPtr pDoc)
 	}
 	PH7_NativeSetAttrInt(pVm,pThis,DOM_DFLAGS,DOM_F_DEFAULT|DOM_F_MODERN|DOM_F_HTML);
 	DomSetRes(pVm,pThis,pRes);
-	PH7_NativeSetAttrObj(pVm,pThis,DOM_DOC,pThis);
+	DomSetDoc(pVm,pThis,pThis);
 	return pThis;
 }
 /* The empty HTML document both producers start from: no children at all, the
@@ -26744,7 +26881,7 @@ DOM_METHOD(vm_builtin_Dom_Implementation_createDocument)
 		/* Whatever the doctype answers TODAY as its document -- itself while it
 		 * sits in limbo, an earlier document once one has been seeded with it --
 		 * is the cache its wrappers have to be taken out of. */
-		ph7_class_instance *pSrcDoc = PH7_NativeAttrObj(pDtdObj,DOM_DOC);
+		ph7_class_instance *pSrcDoc = DomDocOf(pDtdObj);
 		if( pDtd->doc ){
 			if( pDtd->doc->intSubset == pDtd ){
 				pDtd->doc->intSubset = 0;

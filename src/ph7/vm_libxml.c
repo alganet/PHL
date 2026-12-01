@@ -20,15 +20,13 @@ static void LibxmlLoaderForget(ph7_vm *pVm);
  * The cost is that allocation-stress tests do not exercise libxml2 OOM
  * paths.
  *
- * Lifetime model: PH7 resources (MEMOBJ_RES) carry no destructor hook, so
- * every xmlDoc created on behalf of PHP code is owned by a phl_xmldoc entry
- * chained on the per-VM registry (pVm->pXmlDocs) and freed only when the VM
- * is reset (a new request on a reused VM) or released -- never while PHP
- * code could still hold a node wrapper into it.  Nodes unlinked from their
+ * Lifetime model: every xmlDoc created on behalf of PHP code is owned by a
+ * phl_xmldoc entry chained on the per-VM registry (pVm->pXmlDocs). Each node
+ * handle naming the tree holds the entry (nHold), and the last one released
+ * frees it (PH7_LibxmlShellDrop); whatever is still registered is freed when
+ * the VM is reset (a new request on a reused VM) or released.  Nodes unlinked from their
  * tree (removeChild/replaceChild) are parked on the owning phl_xmldoc's
- * aOrphans set and freed with the doc.  Docs therefore accumulate until VM
- * teardown; acceptable for CLI/per-request VMs, revisit with __destruct-
- * driven refcounting if long-lived embeddings ever need early release.
+ * aOrphans set and freed with the doc.
  */
 
 /*
@@ -543,6 +541,56 @@ PH7_PRIVATE phl_xmldoc * PH7_LibxmlNewDoc(ph7_vm *pVm,void *pXmlDocPtr)
 	pDoc->pNext = (phl_xmldoc *)pVm->pXmlDocs;
 	pVm->pXmlDocs = (void *)pDoc;
 	return pDoc;
+}
+
+/*
+ * Is pShell still one of this VM's registered trees? Compared by pointer and
+ * never read: a handle released during teardown may name one already freed.
+ */
+PH7_PRIVATE int PH7_LibxmlShellLive(ph7_vm *pVm,const phl_xmldoc *pShell)
+{
+	const phl_xmldoc *pCur;
+	for( pCur = (const phl_xmldoc *)pVm->pXmlDocs ; pCur ; pCur = pCur->pNext ){
+		if( pCur == pShell ){
+			return 1;
+		}
+	}
+	return 0;
+}
+/* One more node handle names the tree. */
+PH7_PRIVATE void PH7_LibxmlShellHold(phl_xmldoc *pShell)
+{
+	if( pShell ){
+		pShell->nHold++;
+	}
+}
+/*
+ * A node handle naming the tree is gone. With the last one nothing PHP can
+ * reach names a node of it -- every wrapper holds a handle, and the document's
+ * identity cache only borrows them -- so the tree, its orphans and this entry
+ * go, as php frees a document with its last node reference. The shared
+ * ownerless entry (nodes built with no document) stays for the VM.
+ */
+PH7_PRIVATE void PH7_LibxmlShellDrop(ph7_vm *pVm,phl_xmldoc *pShell)
+{
+	phl_xmldoc **ppLink;
+	if( pShell == 0 || !PH7_LibxmlShellLive(pVm,pShell) ){
+		return;
+	}
+	if( pShell->nHold > 0 ){
+		pShell->nHold--;
+	}
+	if( pShell->nHold > 0 || pShell == (phl_xmldoc *)pVm->pXmlLimbo ){
+		return;
+	}
+	for( ppLink = (phl_xmldoc **)&pVm->pXmlDocs ; *ppLink ; ppLink = &(*ppLink)->pNext ){
+		if( *ppLink == pShell ){
+			*ppLink = pShell->pNext;
+			break;
+		}
+	}
+	LibxmlFreeDoc(pShell);
+	SyMemBackendFree(&pVm->sAllocator,pShell);
 }
 
 /* ===== Constants (php ext/libxml + ext/dom node types) ===== */
