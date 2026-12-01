@@ -1703,6 +1703,79 @@ PH7_PRIVATE const ph7_vfs sWinVfs = {
 #ifndef INVALID_SET_FILE_POINTER
 # define INVALID_SET_FILE_POINTER ((DWORD)-1)
 #endif
+/*
+ * php's `t` mode on Windows is the C runtime's text mode, which a HANDLE has no
+ * notion of: each `\n` written goes out as `\r\n`, a `\r\n` read comes back
+ * as `\n` (a lone `\r` stays), and a Ctrl-Z ends the read. The handles opened
+ * that way are few, so they are kept in a small table beside the open file --
+ * with the Ctrl-Z flag, which holds every later read at its end until a seek --
+ * rather than changing what a file handle is for every other door.
+ */
+typedef struct WinTextHandle WinTextHandle;
+struct WinTextHandle
+{
+	HANDLE pHandle;
+	int bAtCtrlZ;
+};
+static WinTextHandle *aWinText = 0;
+static int nWinText = 0,nWinTextAlloc = 0;
+static SRWLOCK sWinTextLock = SRWLOCK_INIT;
+static void WinTextAdd(HANDLE pHandle)
+{
+	AcquireSRWLockExclusive(&sWinTextLock);
+	if( nWinText >= nWinTextAlloc ){
+		int nNew = nWinTextAlloc ? nWinTextAlloc * 2 : 8;
+		WinTextHandle *aNew = aWinText == 0
+			? (WinTextHandle *)HeapAlloc(GetProcessHeap(),0,(SIZE_T)nNew * sizeof(WinTextHandle))
+			: (WinTextHandle *)HeapReAlloc(GetProcessHeap(),0,aWinText,(SIZE_T)nNew * sizeof(WinTextHandle));
+		if( aNew == 0 ){
+			ReleaseSRWLockExclusive(&sWinTextLock);
+			return;
+		}
+		aWinText = aNew;
+		nWinTextAlloc = nNew;
+	}
+	aWinText[nWinText].pHandle = pHandle;
+	aWinText[nWinText].bAtCtrlZ = 0;
+	nWinText++;
+	ReleaseSRWLockExclusive(&sWinTextLock);
+}
+static void WinTextRemove(HANDLE pHandle)
+{
+	int i;
+	AcquireSRWLockExclusive(&sWinTextLock);
+	for( i = 0 ; i < nWinText ; ++i ){
+		if( aWinText[i].pHandle == pHandle ){
+			aWinText[i] = aWinText[--nWinText];
+			break;
+		}
+	}
+	ReleaseSRWLockExclusive(&sWinTextLock);
+}
+/* Is the handle a text-mode one: 0 no, 1 yes, 2 yes and held at a Ctrl-Z.
+ * bSet/bClear move the Ctrl-Z flag. */
+static int WinTextState(HANDLE pHandle,int bSet,int bClear)
+{
+	int i,rc = 0;
+	if( nWinText == 0 ){
+		return 0;
+	}
+	AcquireSRWLockExclusive(&sWinTextLock);
+	for( i = 0 ; i < nWinText ; ++i ){
+		if( aWinText[i].pHandle == pHandle ){
+			if( bSet ){
+				aWinText[i].bAtCtrlZ = 1;
+			}
+			if( bClear ){
+				aWinText[i].bAtCtrlZ = 0;
+			}
+			rc = aWinText[i].bAtCtrlZ ? 2 : 1;
+			break;
+		}
+	}
+	ReleaseSRWLockExclusive(&sWinTextLock);
+	return rc;
+}
 /* int (*xOpen)(const char *,int,ph7_value *,void **) */
 static int WinFile_Open(const char *zPath,int iOpenMode,ph7_value *pResource,void **ppHandle)
 {
@@ -1785,6 +1858,9 @@ static int WinFile_Open(const char *zPath,int iOpenMode,ph7_value *pResource,voi
 	}
 	HeapFree(GetProcessHeap(),0,pConverted);
 	/* Make the handle accessible to the upper layer */
+	if( iOpenMode & PH7_IO_OPEN_CRLF ){
+		WinTextAdd(pHandle);
+	}
 	*ppHandle = (void *)pHandle;
 	return PH7_OK;
 }
@@ -1942,6 +2018,9 @@ static void WinDir_Close(void *pUserData)
 static void WinFile_Close(void *pUserData)
 {
 	HANDLE pHandle = (HANDLE)pUserData;
+	if( nWinText > 0 ){
+		WinTextRemove(pHandle);
+	}
 	CloseHandle(pHandle);
 }
 /* int (*xReadDir)(void *,ph7_context *) */
@@ -1992,6 +2071,64 @@ static ph7_int64 WinFile_Read(void *pOS,void *pBuffer,ph7_int64 nDatatoRead)
 	HANDLE pHandle = (HANDLE)pOS;
 	DWORD nRd;
 	BOOL rc;
+	int iText = WinTextState(pHandle,0,0);
+	if( iText == 2 ){
+		return 0;   /* held at a Ctrl-Z until the next seek */
+	}
+	if( iText ){
+		/* text mode: `\r\n` to `\n` in place, a Ctrl-Z ends it; a `\r` that
+		 * ends a chunk looks one byte further, as the runtime does. The request
+		 * is filled as far as the file goes -- a short answer reads as the end
+		 * of the file one level up -- so each chunk read is what is still
+		 * missing after the previous one shrank. */
+		unsigned char *zBase = (unsigned char *)pBuffer;
+		DWORD nTotal = 0;
+		while( nTotal < (DWORD)nDatatoRead ){
+			unsigned char *z = zBase + nTotal;
+			DWORD nAsk = (DWORD)nDatatoRead - nTotal,i,nOut = 0;
+			int bStop = 0;
+			rc = ReadFile(pHandle,z,nAsk,&nRd,0);
+			if( !rc ){
+				return nTotal > 0 ? (ph7_int64)nTotal : -1;
+			}
+			if( nRd == 0 ){
+				break;
+			}
+			for( i = 0 ; i < nRd ; ++i ){
+				unsigned char c = z[i];
+				if( c == 0x1A ){
+					LONG nBack = (LONG)i - (LONG)nRd;
+					SetFilePointer(pHandle,nBack,0,FILE_CURRENT);
+					WinTextState(pHandle,1,0);
+					bStop = 1;
+					break;
+				}
+				if( c == '\r' ){
+					if( i + 1 < nRd ){
+						if( z[i + 1] == '\n' ){
+							continue;   /* the `\n` that follows is the one kept */
+						}
+					}else{
+						unsigned char cNext;
+						DWORD nNext = 0;
+						if( ReadFile(pHandle,&cNext,1,&nNext,0) && nNext == 1 ){
+							if( cNext == '\n' ){
+								c = '\n';
+							}else{
+								SetFilePointer(pHandle,-1,0,FILE_CURRENT);
+							}
+						}
+					}
+				}
+				z[nOut++] = c;
+			}
+			nTotal += nOut;
+			if( bStop || nRd < nAsk ){
+				break;
+			}
+		}
+		return (ph7_int64)nTotal;
+	}
 	rc = ReadFile(pHandle,pBuffer,(DWORD)nDatatoRead,&nRd,0);
 	if( !rc ){
 		/* EOF or IO error */
@@ -2010,6 +2147,37 @@ static ph7_int64 WinFile_Write(void *pOS,const void *pBuffer,ph7_int64 nWrite)
 	BOOL rc;
 	nWr = 0;
 	nCount = 0;
+	if( nWrite > 0 && WinTextState(pHandle,0,0) ){
+		/* text mode: every `\n` goes out as `\r\n`; the count answered is the
+		 * caller's, as the runtime's write answers it */
+		ph7_int64 i,nOut = 0,nIn = nWrite;
+		char *zConv = (char *)HeapAlloc(GetProcessHeap(),0,(SIZE_T)(nWrite * 2));
+		if( zConv == 0 ){
+			return -1;
+		}
+		for( i = 0 ; i < nWrite ; ++i ){
+			if( zData[i] == '\n' ){
+				zConv[nOut++] = '\r';
+			}
+			zConv[nOut++] = zData[i];
+		}
+		zData = zConv;
+		nWrite = nOut;
+		for(;;){
+			if( nWrite < 1 ){
+				break;
+			}
+			rc = WriteFile(pHandle,zData,(DWORD)nWrite,&nWr,0);
+			if( !rc ){
+				WinVfsMapErrno();
+				break;
+			}
+			nWrite -= nWr;
+			zData += nWr;
+		}
+		HeapFree(GetProcessHeap(),0,zConv);
+		return nWrite > 0 ? -1 : nIn;
+	}
 	for(;;){
 		if( nWrite < 1 ){
 			break;
@@ -2052,6 +2220,9 @@ static int WinFile_Seek(void *pUserData,ph7_int64 iOfft,int whence)
 	dwNew = SetFilePointer(pHandle,(LONG)iOfft,&nHighOfft,dwMove);
 	if( dwNew == INVALID_SET_FILE_POINTER ){
 		return -1;
+	}
+	if( nWinText > 0 ){
+		WinTextState(pHandle,0,1);   /* a seek lets a text read past its Ctrl-Z */
 	}
 	return PH7_OK;
 }

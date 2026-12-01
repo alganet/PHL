@@ -5475,7 +5475,7 @@ static int StrModeToFlags(const char *zMode,int nLen,int *piFlags)
 	}
 	/* php's `b` wins over `t` when both are named, and binary is its default. */
 	if( bText && !bBin ){
-		iFlag |= PH7_IO_OPEN_TEXT;
+		iFlag |= PH7_IO_OPEN_TEXT|PH7_IO_OPEN_CRLF;
 	}else{
 		iFlag |= PH7_IO_OPEN_BINARY;
 	}

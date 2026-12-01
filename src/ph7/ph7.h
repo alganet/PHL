@@ -469,6 +469,8 @@ struct ph7_vfs
 #define PH7_IO_OPEN_TEMP     0x100  /* Simple hint: Temporary file */
 #define PH7_IO_OPEN_TEXT     0x200  /* Simple hint: Data is textual */
 #define PH7_IO_OPEN_LOG      0x400  /* Create as php's error logger does: 0644, not 0666 */
+#define PH7_IO_OPEN_CRLF     0x800  /* An explicit `t` mode: on Windows the C runtime's text mode,
+                                     * \n written as \r\n and read back, a Ctrl-Z ending a read */
 /*
  * PH7 IO Stream Device.
  *
