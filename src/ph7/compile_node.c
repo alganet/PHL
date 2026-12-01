@@ -1775,6 +1775,31 @@ static int GenStateFoldClassMagic(ph7_gen_state *pGen,sxu32 *pnIdx)
 	return 1;
 }
 /*
+ * The VM-lifetime copy of a variable name, one per spelling (pGen->hVar): what a
+ * compiled instruction names a variable with, and what a frame may key the
+ * variable under without a copy of its own -- so it outlives the unit that
+ * compiled it (a variable an eval() creates stays in its caller's frame).
+ * NULL when out of memory.
+ */
+PH7_PRIVATE const char * PH7_GenInternVarName(ph7_gen_state *pGen,const SyString *pName)
+{
+	SyHashEntry *pEntry;
+	char *zName;
+	pEntry = SyHashGet(&pGen->hVar,(const void *)pName->zString,pName->nByte);
+	if( pEntry ){
+		return (const char *)pEntry->pUserData;
+	}
+	zName = SyMemBackendStrDup(&pGen->pVm->sAllocator,pName->zString,pName->nByte);
+	if( zName == 0 ){
+		return 0;
+	}
+	if( SyHashInsert(&pGen->hVar,zName,pName->nByte,zName) != SXRET_OK ){
+		SyMemBackendFree(&pGen->pVm->sAllocator,zName);
+		return 0;
+	}
+	return zName;
+}
+/*
  * Compile a node holding a variable declaration.
  * According to the PHP language reference
  *  Variables in PHP are represented by a dollar sign followed by the name of the variable.
@@ -1886,26 +1911,16 @@ PH7_PRIVATE sxi32 PH7_CompileVariable(ph7_gen_state *pGen,sxi32 iCompileFlag)
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 		}
 	}else{
-		SyHashEntry *pEntry;
 		SyString *pName;
 		char *zName = 0;
 		/* Extract variable name */
 		pName = &pGen->pIn->sData;
 		/* Advance the stream cursor */
 		pGen->pIn++;
-		pEntry = SyHashGet(&pGen->hVar,(const void *)pName->zString,pName->nByte);
-		if( pEntry == 0 ){
-			/* Duplicate name */
-			zName = SyMemBackendStrDup(&pGen->pVm->sAllocator,pName->zString,pName->nByte);
-			if( zName == 0 ){
-				PH7_GenCompileError(pGen,E_ERROR,nLineLocal,"Fatal, PH7 engine is running out of memory");
-				return SXERR_ABORT;
-			}
-			/* Install in the hashtable */
-			SyHashInsert(&pGen->hVar,zName,pName->nByte,zName);
-		}else{
-			/* Name already available */
-			zName = (char *)pEntry->pUserData;
+		zName = (char *)PH7_GenInternVarName(&(*pGen),pName);
+		if( zName == 0 ){
+			PH7_GenCompileError(pGen,E_ERROR,nLineLocal,"Fatal, PH7 engine is running out of memory");
+			return SXERR_ABORT;
 		}
 		p3 = (void *)zName;
 		if( iVv == 0 && pName->nByte == sizeof("_SERVER")-1

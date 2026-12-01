@@ -7435,8 +7435,10 @@ static sxi32 GenStateParseCatchHeader(ph7_gen_state *pGen, ph7_exception_block *
 			pGen->bFatalArmed = 1;
 		}
 	}
+	/* the interned spelling: the frame keys the variable under these bytes, and
+	 * it outlives this record (an eval()'s catch binds its caller's variable) */
 	pName = &pGen->pIn->sData;
-	zDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,pName->zString,pName->nByte);
+	zDup = (char *)PH7_GenInternVarName(&(*pGen),pName);
 	if( zDup == 0 ){ return SXERR_ABORT; }
 	SyStringInitFromBuf(&pCatch->sThis,zDup,pName->nByte);
 	pGen->pIn++;
@@ -7739,9 +7741,10 @@ static sxi32 PH7_CompileCatch(ph7_gen_state *pGen,ph7_exception *pException)
 			pGen->bFatalArmed = 1;
 		}
 	}
-	/* Duplicate instance name */
+	/* The instance name, interned: the frame keys the variable under these bytes,
+	 * and it outlives this record (an eval()'s catch binds its caller's variable) */
 	pName = &pGen->pIn->sData;
-	zDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,pName->zString,pName->nByte);
+	zDup = (char *)PH7_GenInternVarName(&(*pGen),pName);
 	if( zDup == 0 ){
 		goto Mem;
 	}

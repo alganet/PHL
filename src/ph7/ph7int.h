@@ -9435,6 +9435,7 @@ PH7_PRIVATE sxi32 PH7_ClassConstTypeCheck(ph7_gen_state *pGen,ph7_class *pSub,ph
 PH7_PRIVATE int PH7_ClassHookParamCheck(ph7_gen_state *pGen,ph7_class *pClass,ph7_class_attr *pAttr,
 	ph7_class_method *pMeth);
 PH7_PRIVATE void PH7_GenNoteCvName(ph7_gen_state *pGen,const SyToken *pName);
+PH7_PRIVATE const char * PH7_GenInternVarName(ph7_gen_state *pGen,const SyString *pName);
 PH7_PRIVATE sxu32 PH7_GenCvMark(ph7_gen_state *pGen);
 PH7_PRIVATE void PH7_GenCvDefer(ph7_gen_state *pGen,sxu32 nFrom,sxu32 nTo,sxu32 nLine);
 PH7_PRIVATE void VmOrderFrameLocals(ph7_vm *pVm,VmFrame *pFrame);

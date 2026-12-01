@@ -11025,6 +11025,13 @@ PH7_PRIVATE sxi32 PH7_ResetCodeGenerator(
 	SySetReset(&pGen->aGoto);
 	SySetReset(&pGen->aNullsafeJmp);
 	SySetReset(&pGen->aMainStatic);
+	/* The loop and try/catch/finally block tables only relate this unit's labels
+	 * and gotos (both just reset): an eval() of a try in a loop grew them by an
+	 * entry per block per compile, each scope naming a try record long freed */
+	SySetReset(&pGen->aLoopParent);
+	SySetReset(&pGen->aScope);
+	pGen->nLoopId = pGen->nCurLoopId = 0;
+	pGen->nCurScopeId = 0;
 	SySetReset(&pGen->aTrivia);
 	pGen->pTriviaSet = 0;
 	SySetReset(&pGen->aPendingAttrs);

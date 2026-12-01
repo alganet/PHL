@@ -958,9 +958,9 @@ static void VmReleaseChunkArgMapsOnly(ph7_vm *pVm,SySet *pByteCode)
  * lists (a unit that threw can leave a walk on the frame it shares with its
  * includer, to be ended later), and a try record no activation on aException is
  * a clone of (activations share its catch blocks). While any try record stays,
- * every foreach record stays too: its aWalks compares their addresses. The names
- * both records point at are left alone -- some are the instructions' or the
- * tokens' bytes.
+ * every foreach record stays too: its aWalks compares their addresses. A catch
+ * clause's class names are its own and go with it; its variable name is the
+ * compiler's interned one, which a frame may key the variable under.
  */
 static int VmPtrUnique(void **aPtr,sxu32 n)
 {
@@ -1029,6 +1029,17 @@ static void VmReleaseChunkRecords(ph7_vm *pVm,SySet *pByteCode,int nDepth)
 				VmReleaseChunkRecords(pVm,aBlock[b].pByteCode,nDepth + 1);
 				SySetRelease(aBlock[b].pByteCode);
 				SyMemBackendFree(&pVm->sAllocator,aBlock[b].pByteCode);
+			}
+			{
+				/* the class names are this record's own copies (the variable
+				 * name is the interned one: frames key variables under it) */
+				SyString *aName = (SyString *)SySetBasePtr(&aBlock[b].aClasses);
+				sxu32 m;
+				for( m = 0 ; m < SySetUsed(&aBlock[b].aClasses) ; ++m ){
+					if( aName[m].zString ){
+						SyMemBackendFree(&pVm->sAllocator,(void *)aName[m].zString);
+					}
+				}
 			}
 			SySetRelease(&aBlock[b].aClasses);
 		}
