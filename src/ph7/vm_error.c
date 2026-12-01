@@ -9965,6 +9965,118 @@ static ph7_class_instance * VmEndTryWalks(ph7_vm *pVm,ph7_exception *pExc)
 	pVm->pFencedExc = pExcIn;
 	return pThrown;
 }
+/*
+ * php unwinds before it runs a handler: every activation between the throw and the
+ * try that catches it is gone, and so is whatever the try owner's own unfinished
+ * expression had pushed above the try's base -- `take(new D, thrower())` destructs
+ * the D before the catch prints a line, and so do `return f(new D, g())` in a
+ * callee and `[new D, thrower()]`. Here the handler runs at the throw site, with
+ * all of those activations still standing, and their operand stacks were drained
+ * only when control got back to them, after the handler.
+ *
+ * So release them first. The dispatch chain (VmExecLink) names every live
+ * invocation; within one, the callers its call records suspended hold nothing in
+ * flight (a call pops its own operands before its record is pushed), so all they
+ * hold is abandoned temporaries. An invocation's CURRENT activation is running an
+ * instruction in C -- an OP_CALL into a builtin, the OP_NEW or magic dispatch that
+ * re-entered the VM -- whose operands are raw pointers into its slots (a Closure
+ * being called among them), so it is left alone, except at the throw site itself
+ * when that instruction is the `throw` (its operand is already gone).
+ *
+ * Nothing is released unless the walk reaches the try owner, by its bytecode and
+ * operand stack: a chain that ends first (a fiber's starts empty) or a stack an
+ * OP_SPREAD moved means the owner is not where the walk can see, and the drains
+ * that run when control returns to each activation release everything later, as
+ * they always did. Releasing early leaves each slot NULL for those drains.
+ */
+static int VmAbandonedOwnerIs(ph7_exception *pException,VmExecState *pAct)
+{
+	return pAct->aInstr == (VmInstr *)pException->pOwnerInstr
+		&& pAct->pStack == (ph7_value *)pException->pOwnerStack;
+}
+static void VmReleaseActivationAbove(VmExecState *pAct,sxi32 iFloor)
+{
+	ph7_value *pSlot;
+	if( pAct->pStack == 0 || pAct->pTos == 0 ){
+		return;
+	}
+	for( pSlot = pAct->pTos ; (sxi32)(pSlot - pAct->pStack) > iFloor ; --pSlot ){
+		PH7_MemObjRelease(pSlot);
+	}
+}
+static int VmAtThrow(VmExecState *pAct)
+{
+	return pAct->pc >= 0 && pAct->aInstr[pAct->pc].iOp == PH7_OP_THROW;
+}
+static void VmReleaseAbandonedOperands(ph7_vm *pVm,ph7_exception *pException)
+{
+	VmExecLink *pLink;
+	int bFound = 0, bPass;
+	if( pException == 0 || pException->pOwnerStack == 0 || pException->iInlined ){
+		return;
+	}
+	/* pass 0 finds the owner; pass 1 releases, innermost first, up to it */
+	for( bPass = 0 ; bPass < 2 ; ++bPass ){
+		int bInnermost = 1;
+		for( pLink = pVm->pExecLink ; pLink ; pLink = pLink->pPrev ){
+			VmExecState *pCur = pLink->pState;
+			VmCallFrame *pRec;
+			if( pCur == 0 || pLink->ppCallTop == 0 ){
+				break;   /* an invocation not running yet: nothing past it is visible */
+			}
+			/* its current activation */
+			if( VmAbandonedOwnerIs(pException,pCur) ){
+				bFound = 1;
+				if( bPass == 1 && bInnermost && VmAtThrow(pCur) ){
+					VmReleaseActivationAbove(pCur,pException->iStackDepth);
+				}
+				break;
+			}
+			if( bPass == 1 && bInnermost && VmAtThrow(pCur) ){
+				VmReleaseActivationAbove(pCur,-1);
+			}
+			bInnermost = 0;
+			/* the callers its call records suspended */
+			for( pRec = *pLink->ppCallTop ; pRec ; pRec = pRec->pPrev ){
+				VmExecState *pAct = &pRec->sCaller;
+				if( VmAbandonedOwnerIs(pException,pAct) ){
+					bFound = 1;
+					if( bPass == 1 ){
+						VmReleaseActivationAbove(pAct,pException->iStackDepth);
+					}
+					break;
+				}
+				if( bPass == 1 ){
+					VmReleaseActivationAbove(pAct,-1);
+				}
+			}
+			if( pRec ){
+				break;   /* (the owner) */
+			}
+		}
+		if( !bFound ){
+			return;
+		}
+	}
+}
+/*
+ * The same, behind the throw fence VmEndTryWalks puts up: a destructor those
+ * releases run that throws is held back and answered (one reference), not
+ * caught here.
+ */
+static ph7_class_instance * VmReleaseAbandonedFenced(ph7_vm *pVm,ph7_exception *pException)
+{
+	sxu32 nFenceIn = pVm->nThrowFence;
+	ph7_class_instance *pExcIn = pVm->pFencedExc;
+	ph7_class_instance *pThrown;
+	pVm->pFencedExc = 0;
+	pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+	VmReleaseAbandonedOperands(&(*pVm),pException);
+	pThrown = pVm->pFencedExc;
+	pVm->nThrowFence = nFenceIn;
+	pVm->pFencedExc = pExcIn;
+	return pThrown;
+}
 static sxi32 VmThrowExceptionStep(
 	ph7_vm *pVm,              /* Target VM */
 	ph7_class_instance *pThis,/* Exception class instance [i.e: Exception $e] */
@@ -10110,6 +10222,9 @@ Rethrow:
 				ph7_class_instance *pDtorExc = VmUnwindDropTo(&(*pVm),pException->pFrame);
 				if( pDtorExc == 0 ){
 					pDtorExc = VmEndTryWalks(&(*pVm),pException);
+				}
+				if( pDtorExc == 0 ){
+					pDtorExc = VmReleaseAbandonedFenced(&(*pVm),pException);
 				}
 				if( pDtorExc ){
 					/* a destructor threw on the way: that exception, with this one
@@ -10357,6 +10472,11 @@ Rethrow:
 			ph7_class_instance *pDtorExc = VmUnwindDropTo(&(*pVm),pCatchBody);
 			if( pDtorExc == 0 ){
 				pDtorExc = VmEndTryWalks(&(*pVm),pException);
+			}
+			if( pDtorExc == 0 ){
+				/* ...and the operands those activations, and the owner's unfinished
+				 * expression, left on their stacks */
+				pDtorExc = VmReleaseAbandonedFenced(&(*pVm),pException);
 			}
 			if( pDtorExc ){
 				VmExceptionLinkPrevious(pDtorExc,pThis);

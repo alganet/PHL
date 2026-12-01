@@ -690,6 +690,7 @@ PH7_PRIVATE VmOpRc VmExecOpLoadException(ph7_vm *pVm,VmExecState *pState,VmInstr
 	 * frame's iExceptionJump just set above — reuse it so the two can't drift. */
 	pException->iLandingPc = pFrameLocal->iExceptionJump;
 	pException->pOwnerInstr = (void *)aInstr;
+	pException->pOwnerStack = (void *)pStack;
 	/* Operand-stack base at try entry (0-based TOS index; -1 when empty). The post-try
 	 * landing pad is reached with the stack back at this depth; Generator::throw()
 	 * inject-at-yield drains to it before landing (a mid-expression yield leaves the

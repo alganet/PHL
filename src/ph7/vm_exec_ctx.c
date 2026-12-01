@@ -454,7 +454,7 @@ static void VmCoroLeaveFinal(VmCoro *pCoro)
 	_(nExceptDepth) _(nExcCtorDepth) _(nMuteThrow) _(nSpeculative) \
 	_(nConstEvalDepth) _(nLazyInitLine) _(nLazyInitDepth) \
 	_(nObDepth) _(nObActive) _(pObFrame) _(pCoroCtx) _(pActiveCtx) \
-	_(nThrowFence) _(pFencedExc)
+	_(nThrowFence) _(pFencedExc) _(pExecLink)
 /*
  * Seed the fiber side for a body that has not run yet: three empty stacks of
  * its own, a C stack nothing is live on, and every other scalar inherited from
@@ -474,6 +474,7 @@ static void VmCoroStateInit(ph7_vm *pVm, ph7_exec_ctx *pCtx)
 	 * open, so both guards start from zero and measure THIS stack. */
 	pS->nVmExecDepth = 0;
 	pS->nRecursionDepth = 0;
+	pS->pExecLink = 0;   /* no dispatch invocation is live on the fresh stack */
 	/* Nothing of the resumer's in-flight C state is the fiber's: the parked
 	 * boundary throw belongs to the interrupted exec, the two callee-name latches
 	 * are consumed by the next call the RESUMER makes, and the lazy-initializer

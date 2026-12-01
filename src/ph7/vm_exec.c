@@ -582,8 +582,17 @@ PH7_PRIVATE sxi32 VmByteCodeExec(
 	 * OP_NEW and the stamp. Save on entry, restore on exit. */
 	nSavedLine = pVm->nCurLine;
 	pVm->nVmExecDepth++;
-	rc = VmByteCodeExecBody(&(*pVm),aInstr,pStack,nTos,pResult,pLastRef,is_callback,nPc,
-		pEnforceRetFunc,bReturnPropagates,pAdoptSegment,ppBaseOwner,pnBaseCap,nStackOrig);
+	{
+		/* Link this invocation into the dispatch chain; the body fills the link in */
+		VmExecLink sLink;
+		sLink.pState = 0;
+		sLink.ppCallTop = 0;
+		sLink.pPrev = pVm->pExecLink;
+		pVm->pExecLink = &sLink;
+		rc = VmByteCodeExecBody(&(*pVm),aInstr,pStack,nTos,pResult,pLastRef,is_callback,nPc,
+			pEnforceRetFunc,bReturnPropagates,pAdoptSegment,ppBaseOwner,pnBaseCap,nStackOrig);
+		pVm->pExecLink = sLink.pPrev;
+	}
 	pVm->nVmExecDepth--;
 	pVm->nExecEndLine = pVm->nCurLine;
 	pVm->nCurLine = nSavedLine;
@@ -2595,6 +2604,11 @@ static sxi32 VmByteCodeExecBody(
 	sxi32 pc;
 	sxi32 rc;
 	int bCallInitStamp = 0; /* PH7_OP_CALL_INIT: may this site's verdict be remembered? */
+	if( pVm->pExecLink && pVm->pExecLink->pState == 0 ){
+		/* (VmByteCodeExec linked this invocation just now) */
+		pVm->pExecLink->pState = &sState;
+		pVm->pExecLink->ppCallTop = &pCallTop;
+	}
 	sState.aInstr = aInstr;
 	sState.pStack = pStack;
 	sState.nStackCap = pnBaseCap ? *pnBaseCap : 0; /* CURRENT capacity (grown on a coroutine resume) */

@@ -1976,6 +1976,8 @@ struct VmCoroVmState
 	sxu32 nThrowFence;           /* the throw fence is a depth into THIS side's aException: */
 	ph7_class_instance *pFencedExc; /* one set around a release that resumes or destroys a
 	                              * fiber means nothing on the fiber's own handler stack */
+	struct VmExecLink *pExecLink;  /* the dispatch chain: its links are C locals of THIS
+	                              * stack's activations (a fiber's starts empty) */
 };
 #endif /* PH7_CORO_STACK */
 struct ph7_exec_ctx
@@ -4533,6 +4535,10 @@ struct ph7_exception
 	void *pOwnerInstr;/* Bytecode array (VmInstr*) this try was compiled into. iLandingPc
 					   * indexes THIS array; the resume only fires in the exec running it
 					   * (distinguishes a mini-program from the body that shares its frame). */
+	void *pOwnerStack; /* ...and the operand stack (ph7_value*) of the activation that
+	                    * opened it: with pOwnerInstr, how the dispatch chain finds that
+	                    * activation (VmReleaseAbandonedOperands). A stack an OP_SPREAD
+	                    * moved is simply not found, and nothing is released early. */
 	sxi32 iErrSilence; /* '@' windows open at try entry (ph7_vm.nErrSilence) */
 	sxi32 iErrSuppress;/* '@' suppression depth at try entry. A throw from inside `@expr`
 	                    * unwinds past the ERR_CTRL that would have closed the window, so
@@ -5205,6 +5211,7 @@ struct ph7_vm
 	 * written, cleared, saved and restored only through VmSetResumeTarget /
 	 * VmClearResumeTarget / VmSaveResumeTarget / VmRestoreResumeTarget — never one
 	 * at a time. */
+	struct VmExecLink *pExecLink; /* Innermost live dispatch invocation (see VmExecLink) */
 	VmFrame *pResumeFrame;      /* Body frame whose in-place catch consumed the live throw */
 	sxu32 iResumePc;            /* Its post-try landing pad (1-based, as iExceptionJump) */
 	void *pResumeInstr;         /* Bytecode array the catching try lives in; resume only in that exec */
@@ -9369,6 +9376,24 @@ struct VmCallFrame
 	VmExecState sCaller;   /* Caller activation, restored on pop */
 	VmCallRecord sCall;    /* The in-flight call, finished (VmCallFinish) on pop */
 	VmCallFrame *pPrev;    /* Next-outer record, or NULL at this invocation's base */
+};
+/*
+ * One live dispatch invocation (VmByteCodeExec), linked innermost-first from
+ * pVm->pExecLink. Its activations are the invocation's CURRENT one (*pState, synced
+ * at boundaries -- around every out-of-line opcode handler) and the callers its
+ * in-loop call records suspended (each record's sCaller, synced when the call was
+ * pushed, with the call's own operands already popped). An in-place catch runs at
+ * the throw site, deep inside all of them, and this is how it reaches the operand
+ * stacks of the activations the throw is abandoning: php has freed what those
+ * stacks hold before its handler runs (see VmReleaseAbandonedOperands). Both
+ * pointers are 0 until the invocation's body fills them in.
+ */
+typedef struct VmExecLink VmExecLink;
+struct VmExecLink
+{
+	VmExecState *pState;      /* the invocation's current activation */
+	VmCallFrame **ppCallTop;  /* its in-loop call-record stack (innermost first) */
+	VmExecLink *pPrev;        /* next-outer invocation, or NULL */
 };
 typedef struct VmParkedSegment VmParkedSegment;
 /*
