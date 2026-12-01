@@ -9280,6 +9280,7 @@ PH7_PRIVATE int VmValueIsClosure(ph7_vm *pVm,ph7_value *pVal);
 PH7_PRIVATE int PH7_VmFuncDisplayName(ph7_vm *pVm,ph7_vm_func *pFunc,const char **pzOut);
 PH7_PRIVATE sxi32 VmClosureUnwrap(ph7_vm *pVm,ph7_value *pVal,ph7_value *pOut);
 PH7_PRIVATE sxi32 VmThrowException(ph7_vm *pVm,ph7_class_instance *pThis);
+PH7_PRIVATE sxi32 VmThrowExceptionGive(ph7_vm *pVm,ph7_class_instance *pThis);
 PH7_PRIVATE void PH7_VmExceptionChainPrevious(ph7_class_instance *pThis,ph7_class_instance *pPrev);
 PH7_PRIVATE ph7_class_instance * PH7_VmFrameDropLocals(ph7_vm *pVm,VmFrame *pFrame);
 PH7_PRIVATE ph7_class_instance * PH7_VmFrameReleaseLocalObjects(ph7_vm *pVm,VmFrame *pFrame);

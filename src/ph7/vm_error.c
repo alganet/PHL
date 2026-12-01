@@ -7945,8 +7945,7 @@ static sxi32 VmThrowFromVmEx(ph7_vm *pVm,const char *zClass,const char *zMsg,sxu
 		pFrame = VmSkipExceptionFrames(pFrame);
 		pFrame->iFlags |= VM_FRAME_THROW;
 	}
-	rc = VmThrowException(pVm,pThis);
-	PH7_ClassInstanceUnref(pThis);
+	rc = VmThrowExceptionGive(pVm,pThis);
 	return rc;
 }
 /*
@@ -9153,8 +9152,7 @@ static sxi32 VmThrowInternalAp(ph7_context *pCtx,const char *zClass,sxi32 iCode,
 		pFrame = VmSkipExceptionFrames(pFrame);
 		pFrame->iFlags |= VM_FRAME_THROW;
 	}
-	rc = VmThrowException(&(*pVm),pThis);
-	PH7_ClassInstanceUnref(pThis);
+	rc = VmThrowExceptionGive(&(*pVm),pThis);
 	if( rc == SXERR_ABORT ){
 		pCtx->nThrowRc = PH7_ABORT;
 		return PH7_ABORT;
@@ -9970,7 +9968,9 @@ static ph7_class_instance * VmEndTryWalks(ph7_vm *pVm,ph7_exception *pExc)
 static sxi32 VmThrowExceptionStep(
 	ph7_vm *pVm,              /* Target VM */
 	ph7_class_instance *pThis,/* Exception class instance [i.e: Exception $e] */
-	ph7_class_instance **ppNext /* OUT: a catch body's re-throw, carrying one reference */
+	ph7_class_instance **ppNext,/* OUT: a catch body's re-throw, carrying one reference */
+	ph7_class_instance **ppGiven /* IN/OUT: pThis when the throw gave it one reference;
+	                              * set to 0 once a catch has taken that reference over */
 	)
 {
 	ph7_exception_block *pCatch; /* Catch block to execute */
@@ -10453,7 +10453,28 @@ Rethrow:
 					PH7_MemObjRelease(pObj);
 					pObj->x.pOther = pThis;
 					MemObjSetType(pObj,MEMOBJ_OBJ);
+					if( *ppGiven == pThis ){
+						/* php's throw hands its operand to the exception slot and its
+						 * catch moves it into the variable: once bound, the variable
+						 * is the only holder. The throw's own reference goes now, so
+						 * a body that rebinds or unsets the variable -- or a throw out
+						 * of it that an outer catch binds to the same name -- lets the
+						 * exception go there and then, its destructor running before
+						 * the code after it, not when the throw's site finishes. */
+						*ppGiven = 0;
+						PH7_ClassInstanceUnref(pThis);
+					}
 				}
+				pVm->nCurLine = nSavedLine;
+			}else if( *ppGiven == pThis && pThis->iRef == 1 ){
+				/* A catch with no variable releases the exception as its first act
+				 * (ZEND_CATCH); the throw gave it its only reference */
+				sxu32 nSavedLine = pVm->nCurLine;
+				if( pCatch->nLine ){
+					pVm->nCurLine = pCatch->nLine;
+				}
+				*ppGiven = 0;
+				PH7_ClassInstanceUnref(pThis);
 				pVm->nCurLine = nSavedLine;
 			}else if( pThis->iRef == 1 ){
 				/* A catch with no variable releases the exception as its first act
@@ -10633,12 +10654,32 @@ Rethrow:
  * to be carried into the next pass and never released: every exception thrown out of
  * a catch block lived to the end of the run, with its trace and its previous chain.
  */
+static sxi32 VmThrowExceptionLoop(ph7_vm *pVm,ph7_class_instance *pThis,int bGiven);
 PH7_PRIVATE sxi32 VmThrowException(
 	ph7_vm *pVm,              /* Target VM */
 	ph7_class_instance *pThis /* Exception class instance [i.e: Exception $e] */
 	)
 {
-	ph7_class_instance *pCarry = 0;
+	/* The caller keeps its own reference (and releases it afterwards) */
+	return VmThrowExceptionLoop(&(*pVm),pThis,0);
+}
+/*
+ * The same, with the caller GIVING the throw one reference it no longer touches:
+ * php's throw consumes its operand. A catch that binds the exception takes that
+ * reference over and drops it (see VmThrowExceptionStep), so the catch variable
+ * is the exception's only holder while the body runs; otherwise it goes when the
+ * throw is done, as the caller's own release would have.
+ */
+PH7_PRIVATE sxi32 VmThrowExceptionGive(
+	ph7_vm *pVm,              /* Target VM */
+	ph7_class_instance *pThis /* Exception class instance, one reference given */
+	)
+{
+	return VmThrowExceptionLoop(&(*pVm),pThis,1);
+}
+static sxi32 VmThrowExceptionLoop(ph7_vm *pVm,ph7_class_instance *pThis,int bGiven)
+{
+	ph7_class_instance *pGiven = bGiven ? pThis : 0;
 	sxi32 rc;
 	if( pVm->pHeldStoreExc && pVm->pHeldStoreExc != pThis ){
 		/* A store holding its value's exception (pHeldStoreExc) raised one of its
@@ -10651,13 +10692,14 @@ PH7_PRIVATE sxi32 VmThrowException(
 	}
 	for(;;){
 		ph7_class_instance *pNext = 0;
-		rc = VmThrowExceptionStep(&(*pVm),pThis,&pNext);
-		if( pCarry ){
-			PH7_ClassInstanceUnref(pCarry);
+		rc = VmThrowExceptionStep(&(*pVm),pThis,&pNext,&pGiven);
+		if( pGiven ){
+			PH7_ClassInstanceUnref(pGiven);
 		}
 		if( pNext == 0 ){
 			return rc;
 		}
-		pCarry = pThis = pNext;
+		/* the re-throw's one reference is given to the next step the same way */
+		pGiven = pThis = pNext;
 	}
 }

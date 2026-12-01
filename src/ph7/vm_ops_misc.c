@@ -346,6 +346,7 @@ PH7_PRIVATE VmOpRc VmExecOpThrow(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr
 	SXUNUSED(pInstr); SXUNUSED(pStack); SXUNUSED(aInstr); SXUNUSED(rc);
 	VmFrame *pFrameLocal = pVm->pFrame;
 	sxu32 nJump = pInstr->iP2;
+	int bPopped = 0;   /* the operand went with the throw */
 #ifdef UNTRUST
 	if( pTos < pStack ){
 		VM_EXIT_ABORT;
@@ -378,8 +379,13 @@ PH7_PRIVATE VmOpRc VmExecOpThrow(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr
 				}
 			}
 		}else{
-			/* Throw the exception */
-			rc = VmThrowException(&(*pVm),pThis);
+			/* Throw the exception. php's throw consumes its operand: the operand's
+			 * reference is GIVEN to the throw (a catch that binds the exception
+			 * takes it over), so the slot is popped first and not again below. */
+			pThis->iRef++;
+			VmPopOperand(&pTos,1);
+			bPopped = 1;
+			rc = VmThrowExceptionGive(&(*pVm),pThis);
 			if( rc == SXERR_ABORT ){
 				/* Abort processing immediately */
 				VM_EXIT_ABORT;
@@ -407,7 +413,9 @@ PH7_PRIVATE VmOpRc VmExecOpThrow(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr
 		}
 	}
 	/* Pop the top entry */
-	VmPopOperand(&pTos,1);
+	if( !bPopped ){
+		VmPopOperand(&pTos,1);
+	}
 	/* ROOT C: throw caught by an inline try in THIS exec -> jump to its catch/finally
 	 * (draining any mid-expression operands back to the try's base). */
 	PH7_INLINE_RESUME_BREAK()
