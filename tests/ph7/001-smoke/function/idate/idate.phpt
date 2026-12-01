@@ -12,8 +12,10 @@ echo is_int($result1) && $result1 > 2000 ? "YEAR_OK\n" : "YEAR_FAIL: $result1\n"
 
 // Test month
 $result2 = idate("m");
-// PH7's idate uses zero-indexed months.
-echo is_int($result2) && $result2 >= 0 && $result2 <= 11 ? "MONTH_OK\n" : "MONTH_FAIL: $result2\n";
+// 1 to 12, as php's: a December run answers 12 (mid-December at noon UTC is
+// December in every zone)
+echo is_int($result2) && $result2 >= 1 && $result2 <= 12 && idate("m", 1639569600) === 12
+    ? "MONTH_OK\n" : "MONTH_FAIL: $result2\n";
 
 // Test day
 $result3 = idate("d");
