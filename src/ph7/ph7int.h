@@ -4537,8 +4537,8 @@ struct ph7_exception
 					   * (distinguishes a mini-program from the body that shares its frame). */
 	void *pOwnerStack; /* ...and the operand stack (ph7_value*) of the activation that
 	                    * opened it: with pOwnerInstr, how the dispatch chain finds that
-	                    * activation (VmReleaseAbandonedOperands). A stack an OP_SPREAD
-	                    * moved is simply not found, and nothing is released early. */
+	                    * activation (VmReleaseAbandonedOperands); an OP_SPREAD that
+	                    * moves the stack re-anchors it (VmGrowOperandStack). */
 	sxi32 iErrSilence; /* '@' windows open at try entry (ph7_vm.nErrSilence) */
 	sxi32 iErrSuppress;/* '@' suppression depth at try entry. A throw from inside `@expr`
 	                    * unwinds past the ERR_CTRL that would have closed the window, so
@@ -9338,6 +9338,11 @@ struct VmExecState
 	ph7_vm_func *pEnforceRetFunc; /* Return-type enforcement target (user-fn bodies only) */
 	sxu8 is_callback;       /* TRUE only for a C->PHP callback trampoline activation */
 	sxu8 bReturnPropagates; /* TRUE only for a catch/finally mini-program */
+	ph7_value *pHeldFrom;   /* While OP_CALL runs a builtin: the lowest operand slot that call
+	                         * holds (its arguments and callee, up to pTos, both synced for
+	                         * the call); 0 otherwise. What lies below it is the activation's
+	                         * pending expression, which a throw the builtin (or a callback it
+	                         * runs) raises abandons -- see VmReleaseAbandonedOperands. */
 };
 /*
  * One in-flight user-function call: what the caller's OP_CALL set up and the

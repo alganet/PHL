@@ -9980,12 +9980,14 @@ static ph7_class_instance * VmEndTryWalks(ph7_vm *pVm,ph7_exception *pExc)
  * hold is abandoned temporaries. An invocation's CURRENT activation is running an
  * instruction in C -- an OP_CALL into a builtin, the OP_NEW or magic dispatch that
  * re-entered the VM -- whose operands are raw pointers into its slots (a Closure
- * being called among them), so it is left alone, except at the throw site itself
- * when that instruction is the `throw` (its operand is already gone).
+ * being called among them), so it is left alone -- except at the throw site itself
+ * when that instruction is the `throw` (its operand is already gone), and below
+ * the operands of an OP_CALL running a builtin, which says where they start
+ * (VmExecState.pHeldFrom): `take(new D, intdiv(1, 0))`.
  *
  * Nothing is released unless the walk reaches the try owner, by its bytecode and
- * operand stack: a chain that ends first (a fiber's starts empty) or a stack an
- * OP_SPREAD moved means the owner is not where the walk can see, and the drains
+ * operand stack: a chain that ends first (a fiber's starts empty) means the owner
+ * is not where the walk can see, and the drains
  * that run when control returns to each activation release everything later, as
  * they always did. Releasing early leaves each slot NULL for those drains.
  */
@@ -10001,6 +10003,20 @@ static void VmReleaseActivationAbove(VmExecState *pAct,sxi32 iFloor)
 		return;
 	}
 	for( pSlot = pAct->pTos ; (sxi32)(pSlot - pAct->pStack) > iFloor ; --pSlot ){
+		PH7_MemObjRelease(pSlot);
+	}
+}
+/* An activation running a builtin (pHeldFrom): what is below that call's own
+ * operands, down to the floor */
+static void VmReleaseBelowHeld(VmExecState *pAct,sxi32 iFloor)
+{
+	ph7_value *pSlot;
+	if( pAct->pHeldFrom == 0 || pAct->pStack == 0 || pAct->pTos == 0
+	 || pAct->pHeldFrom < pAct->pStack || pAct->pHeldFrom > pAct->pTos + 1
+	 || pAct->aInstr[pAct->pc].iOp != PH7_OP_CALL ){
+		return;
+	}
+	for( pSlot = pAct->pHeldFrom - 1 ; (sxi32)(pSlot - pAct->pStack) > iFloor ; --pSlot ){
 		PH7_MemObjRelease(pSlot);
 	}
 }
@@ -10029,11 +10045,15 @@ static void VmReleaseAbandonedOperands(ph7_vm *pVm,ph7_exception *pException)
 				bFound = 1;
 				if( bPass == 1 && bInnermost && VmAtThrow(pCur) ){
 					VmReleaseActivationAbove(pCur,pException->iStackDepth);
+				}else if( bPass == 1 ){
+					VmReleaseBelowHeld(pCur,pException->iStackDepth);
 				}
 				break;
 			}
 			if( bPass == 1 && bInnermost && VmAtThrow(pCur) ){
 				VmReleaseActivationAbove(pCur,-1);
+			}else if( bPass == 1 ){
+				VmReleaseBelowHeld(pCur,-1);
 			}
 			bInnermost = 0;
 			/* the callers its call records suspended */

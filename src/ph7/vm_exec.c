@@ -130,6 +130,16 @@ static int VmGrowOperandStack(ph7_vm *pVm, sxu32 nNeed,
 			}
 		}
 	}
+	{
+		/* ...and so does a try this activation opened (the dispatch chain finds
+		 * its owner by the stack, see ph7_exception.pOwnerStack) */
+		ph7_exception **apExc = (ph7_exception **)SySetBasePtr(&pVm->aException);
+		for( i = 0; i < SySetUsed(&pVm->aException); i++ ){
+			if( apExc[i] && apExc[i]->pOwnerStack == (void *)pOld ){
+				apExc[i]->pOwnerStack = (void *)pNew;
+			}
+		}
+	}
 	pState->pStack = pNew + (pState->pStack - pOld);
 	pState->pTos = pNew + (pState->pTos - pOld);
 	pState->nStackCap = nNewCap;
@@ -2611,6 +2621,7 @@ static sxi32 VmByteCodeExecBody(
 	}
 	sState.aInstr = aInstr;
 	sState.pStack = pStack;
+	sState.pHeldFrom = 0;
 	sState.nStackCap = pnBaseCap ? *pnBaseCap : 0; /* CURRENT capacity (grown on a coroutine resume) */
 	sState.nStackOrig = nStackOrig;                /* ORIGINAL capacity — fixed headroom reference */
 	sState.pResult = pResult;
@@ -2668,6 +2679,8 @@ static sxi32 VmByteCodeExecBody(
 		VmParkedSegment *pSeg = pAdoptSegment;
 		pCallTop = pSeg->pCallTop;
 		sState = pSeg->sState;
+		/* (parked inside the builtin that suspended; that call is over for this side) */
+		sState.pHeldFrom = 0;
 		aInstr = sState.aInstr;
 		pStack = sState.pStack;
 		/* pc is already nPc (== pCtx->pc, the innermost's post-suspend pc) from the
@@ -11228,6 +11241,11 @@ NativeCall:
 			 * methods (ph7_class::xGate) and this object fails it: php raises that from
 			 * inside the body, after the arguments were parsed, which is here. */
 			rc = PH7_OK;
+			/* What this call holds, for a throw it raises to see past (the pending
+			 * expression below it is what php frees before the handler runs) */
+			sState.pTos = pTos;
+			sState.pc = pc;
+			sState.pHeldFrom = ( pArg < &pTos[-nCallArgs] ) ? pArg : &pTos[-nCallArgs];
 			if( pNativeMethod && sCtx.pThis ){
 				ph7_class *pGate = sCtx.pThis->pClass;
 				while( pGate && pGate->xGate == 0 ){
@@ -11241,6 +11259,7 @@ NativeCall:
 			if( rc == PH7_OK ){
 				rc = pFunc->xFunc(&sCtx,nGiven,(ph7_value **)SySetBasePtr(&aArg));
 			}
+			sState.pHeldFrom = 0;
 			if( pVm->sAllocator.nMemTried != 0 && rc != PH7_ABORT ){
 				/* memory_limit refused an allocation THIS builtin made. php raises
 				 * from inside it, so its trace starts with this call: report it
