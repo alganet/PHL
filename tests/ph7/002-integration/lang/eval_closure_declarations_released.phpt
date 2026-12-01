@@ -7,20 +7,23 @@ A unit compiled again gives back the anonymous functions it declared
 <?php
 /* Each eval() of new code declares its closures anew. Once the unit has run,
  * a declaration only a Closure object still needs lives as long as that
- * object; one nothing holds goes. A loop that evals closure-declaring code
- * stays within a few hundred bytes per round (php keeps ~250). */
+ * object; one nothing holds goes, with its names, its variable records and
+ * its captures. A loop that evals closure-declaring code keeps nothing per
+ * round here; php keeps ~260 B per closure declared, so the bound is that. */
 $codes = [
     'lambda' => 'function ($x) { return $x + 1; };',
     'use'    => '$y = 1; function ($x) use ($y) { return $x + $y; };',
     'arrow'  => 'fn ($x) => $x * 2;',
     'called' => '$f = function ($x) { return $x + 1; }; $f(1);',
+    'nested arrow' => 'fn ($a) => fn ($b) => $a + $b;',
+    'static'  => 'static function ($longer_parameter_name) { return $longer_parameter_name; };',
 ];
 foreach ($codes as $name => $code) {
     for ($i = 0; $i < 100; $i++) { eval($code); }
     $m0 = memory_get_usage();
     for ($i = 0; $i < 2000; $i++) { eval($code); }
-    $per = (memory_get_usage() - $m0) / 2000;
-    echo $name, ': ', $per < 1024 ? 'bounded' : "grew $per per round", "\n";
+    $per = (memory_get_usage() - $m0) / 2000 / ($name === 'nested arrow' ? 2 : 1);
+    echo $name, ': ', $per < 400 ? 'bounded' : "grew $per per closure", "\n";
 }
 
 /* ...and what a Closure object still holds keeps working */
@@ -39,11 +42,22 @@ echo implode(',', array_map(fn ($f) => $f(), $keep)), "\n";
 $n = eval('return function () { return function () { return function () { return "deep"; }; }; };'); $d = $n()(); unset($n); var_dump($d());
 $r = new ReflectionFunction(eval('return function (int $q = 5) { return $q; };'));
 var_dump($r->getNumberOfParameters(), $r->getParameters()[0]->getDefaultValue(), $r->invoke());
+
+/* a by-reference capture of a variable not yet there creates it in the
+ * declaring scope, which keeps it after the closure and its unit are gone */
+eval('$byref = function () use (&$madeByCapture, &$alsoMade) { $madeByCapture = "set"; };');
+$byref(); unset($byref);
+for ($i = 0; $i < 20; $i++) { eval('$noise' . $i . ' = fn () => $i;'); unset(${'noise' . $i}); }
+var_dump($madeByCapture, $alsoMade, array_key_exists('alsoMade', get_defined_vars()));
+function capturesInFunction() { eval('$g = function () use (&$local) { $local = 7; }; $g();'); unset($g); return $local; }
+var_dump(capturesInFunction(), capturesInFunction());
 --EXPECT--
 lambda: bounded
 use: bounded
 arrow: bounded
 called: bounded
+nested arrow: bounded
+static: bounded
 int(42)
 int(21)
 string(2) "ab"
@@ -60,3 +74,8 @@ string(4) "deep"
 int(1)
 int(5)
 int(5)
+string(3) "set"
+NULL
+bool(true)
+int(7)
+int(7)

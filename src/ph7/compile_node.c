@@ -256,7 +256,13 @@ static sxi32 GenStateArrowAddCapture(
 			return SXRET_OK;
 		}
 	}
-	zDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,zName,nByte);
+	{
+		/* the interned spelling: a capture's name may key a variable that
+		 * outlives the declaration */
+		SyString sCap;
+		SyStringInitFromBuf(&sCap,zName,nByte);
+		zDup = (char *)PH7_GenInternVarName(&(*pGen),&sCap);
+	}
 	if( zDup == 0 ){
 		return SXERR_ABORT;
 	}
@@ -505,6 +511,7 @@ static sxi32 GenStateArrowCaptureScan(
 				}
 				rc = GenStateArrowCaptureScan(pGen,pFunc,
 					pScan,pInnerBodyEnd,aInnerShadow,nInnerShadow);
+				SyMemBackendPoolFree(&pGen->pVm->sAllocator,aInnerShadow);
 				if( rc == SXERR_ABORT ){
 					return SXERR_ABORT;
 				}
@@ -735,6 +742,9 @@ PH7_PRIVATE sxi32 PH7_CompileArrowFunc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 		}
 		rc = GenStateArrowCaptureScan(pGen,pFunc,pBodyStart,pBodyEnd,
 			aShadow,nShadow);
+		if( aShadow ){
+			SyMemBackendPoolFree(&pGen->pVm->sAllocator,aShadow);   /* (the scan's own) */
+		}
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
@@ -745,7 +755,11 @@ PH7_PRIVATE sxi32 PH7_CompileArrowFunc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	 * $this. */
 	if( !bStatic ){
 		char *zThisDup;
-		zThisDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,"this",sizeof("this")-1);
+		{
+			SyString sThisName;
+			SyStringInitFromBuf(&sThisName,"this",sizeof("this")-1);
+			zThisDup = (char *)PH7_GenInternVarName(&(*pGen),&sThisName);
+		}
 		if( zThisDup == 0 ){
 			PH7_GenCompileError(&(*pGen),E_ERROR,nLine,
 				"Fatal, PH7 engine is running out of memory");

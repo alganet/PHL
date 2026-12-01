@@ -3534,7 +3534,10 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 								}
 							}
 						}
-						zDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,pNameLocal->zString,pNameLocal->nByte);
+						/* the interned spelling: a by-reference capture of a variable
+						 * not yet there creates it in the declaring frame keyed by
+						 * these bytes, and it outlives the declaration */
+						zDup = (char *)PH7_GenInternVarName(&(*pGen),pNameLocal);
 						if( zDup ){
 							/* Zero the structure */
 							SyZero(&sEnv,sizeof(ph7_vm_func_closure_env));
@@ -3613,11 +3616,20 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 			 * captured it). Flagged VM_FUNC_ARG_IGNORE so the null capture of
 			 * a global-scope closure is silently dropped at install. A static
 			 * closure never binds $this (php). */
+			/* (the interned spelling, like every capture's name) */
+			SyString sThisName;
+			char *zThis;
+			SyStringInitFromBuf(&sThisName,"this",sizeof("this")-1);
+			zThis = (char *)PH7_GenInternVarName(&(*pGen),&sThisName);
+			if( zThis == 0 ){
+				PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn->nLine,"PH7 engine is running out of memory");
+				return SXERR_ABORT;
+			}
 			SyZero(&sEnv,sizeof(ph7_vm_func_closure_env));
 			sEnv.iFlags = VM_FUNC_ARG_IGNORE; /* Do not install if NULL */
 			sEnv.nIdx = SXU32_HIGH;
 			PH7_MemObjInit(pGen->pVm,&sEnv.sValue);
-			SyStringInitFromBuf(&sEnv.sName,"this",sizeof("this")-1);
+			SyStringInitFromBuf(&sEnv.sName,zThis,sizeof("this")-1);
 			SySetPut(&pFunc->aClosureEnv,(const void *)&sEnv);
 		}
 		if( SySetUsed(&pFunc->aClosureEnv) > 0 ){

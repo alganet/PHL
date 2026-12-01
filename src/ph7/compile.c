@@ -11833,9 +11833,9 @@ PH7_PRIVATE void PH7_GenNoteCvName(ph7_gen_state *pGen,const SyToken *pName)
 		}
 	}
 	/* The token's bytes live as long as the source chunk, which a function can
-	 * outlive (eval()): keep the interned copy the codegen makes of every name. */
-	sSrc.sName.zString = (const char *)SyMemBackendStrDup(&pGen->pVm->sAllocator,
-		pName->sData.zString,pName->sData.nByte);
+	 * outlive (eval()): keep the interned copy the codegen makes of every name
+	 * (one per spelling, so a record set released frees no name) */
+	sSrc.sName.zString = PH7_GenInternVarName(&(*pGen),&pName->sData);
 	if( sSrc.sName.zString == 0 ){
 		return;
 	}

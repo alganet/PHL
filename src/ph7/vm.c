@@ -5910,7 +5910,30 @@ static void VmAnonTplFree(ph7_vm *pVm,ph7_vm_func *pTpl)
 		VmAnonTplReleaseChunk(&(*pVm),&aStatic[k].aByteCode);
 	}
 	SySetRelease(&pTpl->aStatic);
+	{
+		/* the declared captures: their values were only ever initialized, and
+		 * their names are the compiler's interned ones -- a by-reference capture
+		 * of a variable not yet there creates it keyed by those bytes */
+		ph7_vm_func_closure_env *aEnv = (ph7_vm_func_closure_env *)SySetBasePtr(&pTpl->aClosureEnv);
+		for( k = 0 ; k < SySetUsed(&pTpl->aClosureEnv) ; ++k ){
+			PH7_MemObjRelease(&aEnv[k].sValue);
+		}
+	}
 	SySetRelease(&pTpl->aClosureEnv);
+	SySetRelease(&pTpl->aReturnUnion);
+	SySetRelease(&pTpl->aAttrs);
+	/* the compiled-variable records (its copies shared the order, never built
+	 * their own) and its php-visible `{closure:...}` name */
+	if( pTpl->pCvSrc ){
+		SySetRelease(pTpl->pCvSrc);
+		SyMemBackendFree(&pVm->sAllocator,pTpl->pCvSrc);
+	}
+	if( pTpl->aCvOrder ){
+		SyMemBackendFree(&pVm->sAllocator,pTpl->aCvOrder);
+	}
+	if( SyStringData(&pTpl->sClosureName) ){
+		SyMemBackendFree(&pVm->sAllocator,(void *)SyStringData(&pTpl->sClosureName));
+	}
 	if( SyStringData(&pTpl->sName) ){
 		SyMemBackendFree(&pVm->sAllocator,(void *)SyStringData(&pTpl->sName));
 	}
