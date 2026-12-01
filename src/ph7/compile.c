@@ -1123,6 +1123,15 @@ PH7_PRIVATE sxu32 GenStateShareStrLiteral(ph7_gen_state *pGen,sxu32 nIdx)
 	ph7_value *pObj = (ph7_value *)SySetAt(&pVm->aLitObj,nIdx);
 	SyString sVal;
 	sxu32 nOld;
+	if( pObj && (pObj->iFlags & MEMOBJ_STRING) && SyBlobLength(&pObj->sBlob) < 1
+	 && nIdx != pVm->nEmptyStringIdx ){
+		/* "" has its one slot from the VM's start */
+		if( nIdx + 1 == SySetUsed(&pVm->aLitObj) ){
+			PH7_MemObjRelease(pObj);
+			SySetTruncate(&pVm->aLitObj,nIdx);
+		}
+		return pVm->nEmptyStringIdx;
+	}
 	if( pObj == 0 || (pObj->iFlags & MEMOBJ_STRING) == 0
 	 || SyBlobLength(&pObj->sBlob) < 1 || SyBlobLength(&pObj->sBlob) >= 1024 ){
 		return nIdx;
@@ -3325,6 +3334,7 @@ static sxi32 GenStateCatOperandToString(ph7_gen_state *pGen,sxu32 nFirst,sxu32 n
 	PH7_MemObjInit(pGen->pVm,pStr);
 	PH7_MemObjStore(&sVal,pStr);
 	PH7_MemObjRelease(&sVal);
+	nIdx = GenStateShareStrLiteral(&(*pGen),nIdx);   /* (one slot per value) */
 	while( PH7_VmInstrLength(pGen->pVm) > nFirst ){
 		(void)PH7_VmPopInstr(pGen->pVm);
 	}
@@ -3394,6 +3404,7 @@ PH7_PRIVATE sxi32 PH7_GenNameFoldArray(ph7_gen_state *pGen,sxu32 nFirst,sxu32 nL
 				rc = SXERR_ABORT;
 			}else{
 				PH7_MemObjInitFromString(pGen->pVm,pConst,&sArray);
+				nIdx = GenStateShareStrLiteral(&(*pGen),nIdx);
 				PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,(sxi32)nIdx,0,0);
 				rc = SXRET_OK;
 			}

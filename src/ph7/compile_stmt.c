@@ -4047,6 +4047,7 @@ PH7_PRIVATE sxi32 PH7_CompileGlobal(ph7_gen_state *pGen)
 						return SXERR_ABORT;
 					}
 					PH7_MemObjInitFromString(pGen->pVm,pName,&pGen->pIn->sData);
+					nIdx = GenStateShareStrLiteral(&(*pGen),nIdx);   /* (one slot per name) */
 					PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nIdx,0,0);
 					nExpr++;
 				}else{

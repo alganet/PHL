@@ -1790,6 +1790,7 @@ static int GenStateFoldClassMagic(ph7_gen_state *pGen,sxu32 *pnIdx)
 		return 1;
 	}
 	PH7_MemObjInitFromString(pGen->pVm,pObj,pClass ? &pClass->sName : 0);
+	*pnIdx = GenStateShareStrLiteral(&(*pGen),*pnIdx);   /* (one slot per value) */
 	return 1;
 }
 /*
@@ -2224,6 +2225,7 @@ static sxi32 GenStateLoadLiteral(ph7_gen_state *pGen)
 			}
 			SyStringInitFromBuf(&sMagic,"__CLASS__",sizeof("__CLASS__")-1);
 			PH7_MemObjInitFromString(pGen->pVm,pObj,&sMagic);
+			nIdx = GenStateShareStrLiteral(&(*pGen),nIdx);
 			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,PH7_LOADC_EXPAND|PH7_LOADC_CLASSMAGIC,nIdx,0,0);
 			return SXRET_OK;
 	}else if( pStr->nByte == sizeof("__TRAIT__") - 1 &&
@@ -2297,6 +2299,7 @@ static sxi32 GenStateLoadLiteral(ph7_gen_state *pGen)
 			}else{
 				PH7_MemObjInitFromString(pGen->pVm,pObj,0); /* empty string */
 			}
+			nIdx = GenStateShareStrLiteral(&(*pGen),nIdx);   /* (one slot per value) */
 			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nIdx,0,0);
 			return SXRET_OK;
 	}else if( pStr->nByte == sizeof("__PROPERTY__") - 1 &&
@@ -2340,6 +2343,7 @@ static sxi32 GenStateLoadLiteral(ph7_gen_state *pGen)
 				return SXERR_ABORT;
 			}
 			PH7_MemObjInitFromString(pGen->pVm,pObj,sProp.nByte > 0 ? &sProp : 0);
+			nIdx = GenStateShareStrLiteral(&(*pGen),nIdx);   /* (one slot per value) */
 			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nIdx,0,0);
 			return SXRET_OK;
 	}else if( (pStr->nByte == sizeof("__FUNCTION__") - 1 &&
@@ -2368,6 +2372,7 @@ static sxi32 GenStateLoadLiteral(ph7_gen_state *pGen)
 				}
 				SyStringInitFromBuf(&sEmpty,"",0);
 				PH7_MemObjInitFromString(pGen->pVm,pObj,&sEmpty);
+				nIdx = GenStateShareStrLiteral(&(*pGen),nIdx);
 				PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nIdx,0,0);
 			}else{
 				/* Extract the target function/method -- a parameter default's is the
@@ -2421,6 +2426,8 @@ static sxi32 GenStateLoadLiteral(ph7_gen_state *pGen)
 					}
 					SyBlobRelease(&sQual);
 				}
+				/* one slot per value: a unit compiled again took one per use */
+				nIdx = GenStateShareStrLiteral(&(*pGen),nIdx);
 				/* Emit the load constant instruction */
 				PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nIdx,0,0);
 			}
