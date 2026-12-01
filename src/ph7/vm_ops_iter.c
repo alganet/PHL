@@ -1020,9 +1020,13 @@ PH7_PRIVATE VmOpRc VmExecOpForeachInit(ph7_vm *pVm,VmExecState *pState,VmInstr *
 							}
 							pStep->iFlags |= PH7_4EACH_STEP_ITERATOR|PH7_4EACH_STEP_FIRST;
 							pStep->xIter.pThis = pIterObj; /* ref taken in the walk */
-							/* Retain the aggregate so it lives for the duration of the foreach */
-							pStep->pOwner = pThis;
-							pThis->iRef++;
+							/* php frees the aggregate once getIterator() has answered (the
+							 * iterator keeps whatever it needs of it); the walk holds it only
+							 * when a by-reference walk binds into its own store */
+							if( pStep->pBindVia == pThis ){
+								pStep->pOwner = pThis;
+								pThis->iRef++;
+							}
 							pRewind = PH7_ClassExtractMethod(pIterObj->pClass,"rewind",sizeof("rewind")-1);
 							if( pRewind ){
 								rc = PH7_VmCallIteratorMethod(&(*pVm),pIterObj,pRewind,0);
@@ -1030,7 +1034,9 @@ PH7_PRIVATE VmOpRc VmExecOpForeachInit(ph7_vm *pVm,VmExecState *pState,VmInstr *
 									/* The aggregate's iterator rewind() threw: undo
 									 * both retains, drop the step, route the exception. */
 									pIterObj->iRef--;
-									pThis->iRef--;
+									if( pStep->pOwner ){
+										pThis->iRef--;
+									}
 									if( pAggHold ){ PH7_ClassInstanceUnref(pAggHold); }
 									SyMemBackendPoolFree(&pVm->sAllocator,pStep);
 									pStep = 0;
