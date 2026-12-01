@@ -2591,6 +2591,9 @@ struct ph7_vm_func
 	ph7_vm_func *pTemplate; /* A copy: the template it shares parts with, held */
 	sxu32 nTplCopies;    /* A template: its live copies */
 	void *pDeclChunk;    /* A template: the bytecode container its OP_LOAD_CLOSURE is in */
+	sxu32 nDeclUnit;     /* ...and, when that container is a unit's own top-level chunk, the
+	                      * unit's serial (ph7_vm.nUnitSerial): only that unit's end releases it.
+	                      * 0 for a function body, a catch or finally body, a case or an arm. */
 	sxu8 bTplOrphan;     /* A template whose declaring code is gone: freed with its last copy */
 };
 /* Forward reference */
@@ -5464,6 +5467,10 @@ struct ph7_vm
 	                            * happens in the middle of a dispatch that is still about to
 	                            * look the function up. See PH7_VmPurgeDeadClosures. */
 	sxu8 bClosurePurge;        /* ...and whether that list has anything on it */
+	void *pUnitChunk;          /* The top-level chunk of the eval()/include compiling now (0: none) */
+	sxu32 nUnitSerial;         /* ...its serial, and the last one handed out: a unit's chunk is a
+	                            * stack array, so its ADDRESS repeats from one unit to the next */
+	sxu32 nUnitSerialNext;
 	SySet aAnonTpl;            /* Anonymous-function templates whose declaring container is
 	                            * still alive (ph7_vm_func *): a unit's end and a template's
 	                            * free orphan the ones declared in them (PH7_VmAnonTplUnitEnd) */
@@ -7474,7 +7481,8 @@ PH7_PRIVATE VmInstr * PH7_VmPeekNextInstr(ph7_vm *pVm);
 PH7_PRIVATE VmInstr *PH7_VmGetInstr(ph7_vm *pVm,sxu32 nIndex);
 PH7_PRIVATE SySet * PH7_VmGetByteCodeContainer(ph7_vm *pVm);
 PH7_PRIVATE void PH7_VmAnonTplDeclared(ph7_vm *pVm,ph7_vm_func *pFunc);
-PH7_PRIVATE void PH7_VmAnonTplUnitEnd(ph7_vm *pVm,void *pChunk);
+PH7_PRIVATE void PH7_VmAnonTplUnitEnd(ph7_vm *pVm,void *pChunk,sxu32 nSerial);
+PH7_PRIVATE void PH7_VmAnonTplRehome(ph7_vm *pVm,sxu32 nMark,void *pFrom,void *pTo);
 PH7_PRIVATE sxi32 PH7_VmSetByteCodeContainer(ph7_vm *pVm,SySet *pContainer);
 PH7_PRIVATE sxi32 PH7_VmEmitInstr(ph7_vm *pVm,sxi32 iOp,sxi32 iP1,sxu32 iP2,void *p3,sxu32 *pIndex);
 PH7_PRIVATE sxu32 PH7_VmRandomNum(ph7_vm *pVm);

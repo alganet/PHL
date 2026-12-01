@@ -8155,6 +8155,7 @@ static sxi32 GenStateCompileSwitchBlock(ph7_gen_state *pGen,sxu32 *pBlockStart)
 static sxi32 GenStateCompileCaseExpr(ph7_gen_state *pGen,ph7_case_expr *pExpr)
 {
 	SySet *pInstrContainer;
+	sxu32 nTplMark;
 	SyToken *pEnd,*pTmp;
 	sxi32 iNest = 0;
 	sxi32 iQuesty = 0;  /* `?`s opened in the case expression and still unclosed */
@@ -8212,10 +8213,14 @@ static sxi32 GenStateCompileCaseExpr(ph7_gen_state *pGen,ph7_case_expr *pExpr)
 	pGen->pEnd = pEnd;
 	pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
 	PH7_VmSetByteCodeContainer(pGen->pVm,&pExpr->aByteCode);
+	nTplMark = SySetUsed(&pGen->pVm->aAnonTpl);
 	rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_RDONLY_LOAD,0);
 	/* Emit the done instruction */
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,(rc != SXERR_EMPTY ? 1 : 0),0,0,0);
 	PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
+	/* the case record is copied into the switch's: what its value declares
+	 * lives with the container the switch is in */
+	PH7_VmAnonTplRehome(pGen->pVm,nTplMark,(void *)&pExpr->aByteCode,(void *)pInstrContainer);
 	/* Update token stream */
 	pGen->pIn  = pEnd;
 	pGen->pEnd = pTmp;

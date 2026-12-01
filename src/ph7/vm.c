@@ -986,20 +986,37 @@ static int VmTryRecordLive(ph7_vm *pVm,ph7_exception *pCompiled)
 	}
 	return 0;
 }
+static void VmAnonTplOrphanIn(ph7_vm *pVm,void *pChunk,sxu32 nSerial);
+/*
+ * One chunk a released record owns -- a catch or finally body, a switch case's
+ * value, a match arm's condition or result: its own call sites, argument maps
+ * and records, and the anonymous functions declared in it, go with it.
+ */
+static void VmReleaseSubChunk(ph7_vm *pVm,SySet *pChunk,int nDepth)
+{
+	if( SySetUsed(&pVm->aAnonTpl) > 0 ){
+		VmAnonTplOrphanIn(&(*pVm),(void *)pChunk,0);
+	}
+	PH7_VmCallSiteReleaseChunk(pVm,pChunk);
+	VmReleaseChunkArgMapsOnly(pVm,pChunk);
+	VmReleaseChunkRecords(pVm,pChunk,nDepth + 1);
+	SySetRelease(pChunk);
+}
 static void VmReleaseChunkRecords(ph7_vm *pVm,SySet *pByteCode,int nDepth)
 {
 	VmInstr *aInstr = (VmInstr *)SySetBasePtr(pByteCode);
 	sxu32 n = SySetUsed(pByteCode),i;
-	void **aInfo,**aTry;
-	int nInfo = 0,nTry = 0,k,bKeepInfo = 0;
+	void **aInfo,**aTry,**aSel;
+	int nInfo = 0,nTry = 0,nSel = 0,k,bKeepInfo = 0;
 	if( aInstr == 0 || n == 0 || nDepth > 64 ){
 		return;
 	}
-	aInfo = (void **)SyMemBackendAlloc(&pVm->sAllocator,2 * n * sizeof(void *));
+	aInfo = (void **)SyMemBackendAlloc(&pVm->sAllocator,3 * n * sizeof(void *));
 	if( aInfo == 0 ){
 		return;   /* (left behind, as before) */
 	}
 	aTry = &aInfo[n];
+	aSel = &aInfo[2 * n];
 	for( i = 0 ; i < n ; ++i ){
 		if( aInstr[i].p3 == 0 ){
 			continue;
@@ -1008,10 +1025,42 @@ static void VmReleaseChunkRecords(ph7_vm *pVm,SySet *pByteCode,int nDepth)
 			aInfo[nInfo++] = aInstr[i].p3;
 		}else if( aInstr[i].iOp == PH7_OP_LOAD_EXCEPTION ){
 			aTry[nTry++] = aInstr[i].p3;
+		}else if( aInstr[i].iOp == PH7_OP_SWITCH || aInstr[i].iOp == PH7_OP_MATCH ){
+			/* (the low bit tells a match from a switch: both are heap blocks) */
+			aSel[nSel++] = (void *)((char *)aInstr[i].p3 + (aInstr[i].iOp == PH7_OP_MATCH ? 1 : 0));
+			aInstr[i].p3 = 0;
 		}
 	}
 	nInfo = VmPtrUnique(aInfo,(sxu32)nInfo);
 	nTry = VmPtrUnique(aTry,(sxu32)nTry);
+	nSel = VmPtrUnique(aSel,(sxu32)nSel);
+	/* A switch's case values and a match's arms are chunks of their own; only
+	 * the instruction that names the record ever runs them. */
+	for( k = 0 ; k < nSel ; ++k ){
+		sxu32 a,c;
+		if( SX_PTR_TO_INT(aSel[k]) & 1 ){
+			ph7_match *pMatch = (ph7_match *)((char *)aSel[k] - 1);
+			ph7_match_arm *aArm = (ph7_match_arm *)SySetBasePtr(&pMatch->aArms);
+			for( a = 0 ; a < SySetUsed(&pMatch->aArms) ; ++a ){
+				SySet *aCond = (SySet *)SySetBasePtr(&aArm[a].aConds);
+				for( c = 0 ; c < SySetUsed(&aArm[a].aConds) ; ++c ){
+					VmReleaseSubChunk(pVm,&aCond[c],nDepth);
+				}
+				SySetRelease(&aArm[a].aConds);
+				VmReleaseSubChunk(pVm,&aArm[a].aResult,nDepth);
+			}
+			SySetRelease(&pMatch->aArms);
+			SyMemBackendFree(&pVm->sAllocator,pMatch);
+		}else{
+			ph7_switch *pSwitch = (ph7_switch *)aSel[k];
+			ph7_case_expr *aCase = (ph7_case_expr *)SySetBasePtr(&pSwitch->aCaseExpr);
+			for( c = 0 ; c < SySetUsed(&pSwitch->aCaseExpr) ; ++c ){
+				VmReleaseSubChunk(pVm,&aCase[c].aByteCode,nDepth);
+			}
+			SySetRelease(&pSwitch->aCaseExpr);
+			SyMemBackendFree(&pVm->sAllocator,pSwitch);
+		}
+	}
 	for( k = 0 ; k < nTry ; ++k ){
 		ph7_exception *pExc = (ph7_exception *)aTry[k];
 		ph7_exception_block *aBlock;
@@ -1024,10 +1073,7 @@ static void VmReleaseChunkRecords(ph7_vm *pVm,SySet *pByteCode,int nDepth)
 		nBlock = SySetUsed(&pExc->sEntry);
 		for( b = 0 ; b < nBlock ; ++b ){
 			if( aBlock[b].pByteCode ){
-				PH7_VmCallSiteReleaseChunk(pVm,aBlock[b].pByteCode);
-				VmReleaseChunkArgMapsOnly(pVm,aBlock[b].pByteCode);
-				VmReleaseChunkRecords(pVm,aBlock[b].pByteCode,nDepth + 1);
-				SySetRelease(aBlock[b].pByteCode);
+				VmReleaseSubChunk(pVm,aBlock[b].pByteCode,nDepth);
 				SyMemBackendFree(&pVm->sAllocator,aBlock[b].pByteCode);
 			}
 			{
@@ -1043,10 +1089,7 @@ static void VmReleaseChunkRecords(ph7_vm *pVm,SySet *pByteCode,int nDepth)
 			}
 			SySetRelease(&aBlock[b].aClasses);
 		}
-		PH7_VmCallSiteReleaseChunk(pVm,&pExc->sFinally);
-		VmReleaseChunkArgMapsOnly(pVm,&pExc->sFinally);
-		VmReleaseChunkRecords(pVm,&pExc->sFinally,nDepth + 1);
-		SySetRelease(&pExc->sFinally);
+		VmReleaseSubChunk(pVm,&pExc->sFinally,nDepth);
 		SySetRelease(&pExc->sEntry);
 		SySetRelease(&pExc->aWalks);
 		SyMemBackendFree(&pVm->sAllocator,pExc);
@@ -5843,14 +5886,15 @@ static void VmResetFuncStatics(ph7_vm_func *pFunc)
  * function or a method stays with it: that code can still run.
  */
 static void VmAnonTplFree(ph7_vm *pVm,ph7_vm_func *pTpl);
-static void VmAnonTplOrphanIn(ph7_vm *pVm,void *pChunk)
+static void VmAnonTplOrphanIn(ph7_vm *pVm,void *pChunk,sxu32 nSerial)
 {
 	sxu32 n = SySetUsed(&pVm->aAnonTpl);
 	while( n > 0 ){
 		ph7_vm_func **ap = (ph7_vm_func **)SySetBasePtr(&pVm->aAnonTpl);
 		ph7_vm_func *pTpl;
 		n--;
-		if( n >= SySetUsed(&pVm->aAnonTpl) || ap[n]->pDeclChunk != pChunk ){
+		if( n >= SySetUsed(&pVm->aAnonTpl) || ap[n]->pDeclChunk != pChunk
+		 || ap[n]->nDeclUnit != nSerial ){
 			continue;
 		}
 		pTpl = ap[n];
@@ -5895,7 +5939,7 @@ static void VmAnonTplFree(ph7_vm *pVm,ph7_vm_func *pTpl)
 		}
 	}
 	/* the templates its own body declares cannot run any more either */
-	VmAnonTplOrphanIn(&(*pVm),(void *)&pTpl->aByteCode);
+	VmAnonTplOrphanIn(&(*pVm),(void *)&pTpl->aByteCode,0);
 	VmAnonTplReleaseChunk(&(*pVm),&pTpl->aByteCode);
 	aArg = (ph7_vm_func_arg *)SySetBasePtr(&pTpl->aArgs);
 	for( k = 0 ; k < SySetUsed(&pTpl->aArgs) ; ++k ){
@@ -5956,15 +6000,32 @@ PH7_PRIVATE void PH7_VmAnonTplDeclared(ph7_vm *pVm,ph7_vm_func *pFunc)
 		return;
 	}
 	pFunc->pDeclChunk = (void *)PH7_VmGetByteCodeContainer(&(*pVm));
+	pFunc->nDeclUnit = (pVm->pUnitChunk && pFunc->pDeclChunk == pVm->pUnitChunk) ? pVm->nUnitSerial : 0;
 	if( SySetPut(&pVm->aAnonTpl,(const void *)&pFunc) != SXRET_OK ){
 		pFunc->pDeclChunk = 0;
 	}
 }
-/* A unit's top-level code is gone (VmEvalChunk's chunk, about to be freed). */
-PH7_PRIVATE void PH7_VmAnonTplUnitEnd(ph7_vm *pVm,void *pChunk)
+/*
+ * A chunk compiled apart and then COPIED into its record (a match arm's condition
+ * or result, a switch case's value) is not where its code ends up: the templates
+ * declared in it since nMark go with the container the record's instruction is in.
+ */
+PH7_PRIVATE void PH7_VmAnonTplRehome(ph7_vm *pVm,sxu32 nMark,void *pFrom,void *pTo)
 {
-	if( SySetUsed(&pVm->aAnonTpl) > 0 ){
-		VmAnonTplOrphanIn(&(*pVm),pChunk);
+	ph7_vm_func **ap = (ph7_vm_func **)SySetBasePtr(&pVm->aAnonTpl);
+	sxu32 n;
+	for( n = nMark ; n < SySetUsed(&pVm->aAnonTpl) ; ++n ){
+		if( ap[n]->pDeclChunk == pFrom && ap[n]->nDeclUnit == 0 ){
+			ap[n]->pDeclChunk = pTo;
+			ap[n]->nDeclUnit = (pVm->pUnitChunk && pTo == pVm->pUnitChunk) ? pVm->nUnitSerial : 0;
+		}
+	}
+}
+/* A unit's top-level code is gone (VmEvalChunk's chunk, about to be freed). */
+PH7_PRIVATE void PH7_VmAnonTplUnitEnd(ph7_vm *pVm,void *pChunk,sxu32 nSerial)
+{
+	if( nSerial != 0 && SySetUsed(&pVm->aAnonTpl) > 0 ){
+		VmAnonTplOrphanIn(&(*pVm),pChunk,nSerial);
 	}
 }
 /*
@@ -6154,6 +6215,7 @@ PH7_PRIVATE ph7_vm_func * PH7_VmClosureDupForClone(ph7_vm *pVm,ph7_class_instanc
 	pDup->nTplCopies = 0;
 	pDup->bTplOrphan = 0;
 	pDup->pDeclChunk = 0;
+	pDup->nDeclUnit = 0;
 	if( pDup->pTemplate == 0 && pSrc->pDeclChunk != 0 ){
 		pDup->pTemplate = pSrc;    /* (a template itself: the copy holds it) */
 	}

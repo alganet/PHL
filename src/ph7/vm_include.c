@@ -126,6 +126,8 @@ PH7_PRIVATE sxi32 VmEvalChunk(
 	sxu32 nHiddenMark = SySetUsed(&pVm->aHiddenClass);
 	sxi32 rcThrow = SXRET_OK; /* a ParseError raised for a failed compile, or a throw the
 	                           * evaluated chunk raised — either way the caller must unwind */
+	void *pSavedUnit;
+	sxu32 nSavedSerial,nUnitSerial = 0;   /* (0 until compiled: no template is this unit's) */
 	/* Initialize bytecode container */
 	SySetInit(&aByteCode,&pVm->sAllocator,sizeof(VmInstr));
 	SySetAlloc(&aByteCode,0x20);
@@ -157,7 +159,17 @@ PH7_PRIVATE sxi32 VmEvalChunk(
 	 * runs: what its statements declare at run time is theirs to keep, even when an
 	 * outer unit this one was autoloaded from goes on to fail. */
 	pVm->bUnitDecl = 1;
+	pSavedUnit = pVm->pUnitChunk;
+	nSavedSerial = pVm->nUnitSerial;
+	if( ++pVm->nUnitSerialNext == 0 ){
+		pVm->nUnitSerialNext = 1;
+	}
+	nUnitSerial = pVm->nUnitSerialNext;
+	pVm->pUnitChunk = (void *)&aByteCode;
+	pVm->nUnitSerial = nUnitSerial;
 	PH7_CompileScript(pVm,pChunk,iFlags);
+	pVm->pUnitChunk = pSavedUnit;
+	pVm->nUnitSerial = nSavedSerial;
 	pVm->bUnitDecl = 0;
 	PH7_VmUnitDeclEnd(pVm,nUnitDeclMark,pVm->sCodeGen.nErr > 0);
 	if( pVm->sCodeGen.nErr > 0 ){
@@ -310,7 +322,7 @@ Cleanup:
 	pVm->pByteContainer = pByteCode;
 	/* The unit's own anonymous-function templates cannot run any more: each goes
 	 * now, or with its last copy */
-	PH7_VmAnonTplUnitEnd(pVm,(void *)&aByteCode);
+	PH7_VmAnonTplUnitEnd(pVm,(void *)&aByteCode,nUnitSerial);
 	/* Hand back the call-site cache records this chunk's OP_CALLs claimed, BEFORE the
 	 * instructions holding their indices disappear. */
 	PH7_VmCallSiteReleaseChunk(pVm,&aByteCode);
@@ -354,6 +366,8 @@ PH7_PRIVATE sxi32 PH7_VmParseCheck(ph7_context *pCtx,const char *zCode,sxu32 nCo
 	sxu32 nHiddenMark = SySetUsed(&pVm->aHiddenClass);
 	sxu32 nErrLine = 0;
 	sxi32 rc = PH7_OK;
+	void *pSavedUnit;
+	sxu32 nSavedSerial,nUnitSerial = 0;
 	SyStringInitFromBuf(&sChunk,zCode,nCode);
 	SyBlobInit(&sMsg,&pVm->sAllocator);
 	SySetInit(&aByteCode,&pVm->sAllocator,sizeof(VmInstr));
@@ -369,7 +383,17 @@ PH7_PRIVATE sxi32 PH7_VmParseCheck(ph7_context *pCtx,const char *zCode,sxu32 nCo
 	pVm->pByteContainer = &aByteCode;
 	pVm->bUnitDecl = 1;
 	pVm->bSyntaxCheck = 1;
+	pSavedUnit = pVm->pUnitChunk;
+	nSavedSerial = pVm->nUnitSerial;
+	if( ++pVm->nUnitSerialNext == 0 ){
+		pVm->nUnitSerialNext = 1;
+	}
+	nUnitSerial = pVm->nUnitSerialNext;
+	pVm->pUnitChunk = (void *)&aByteCode;
+	pVm->nUnitSerial = nUnitSerial;
 	PH7_CompileScript(pVm,&sChunk,0);
+	pVm->pUnitChunk = pSavedUnit;
+	pVm->nUnitSerial = nSavedSerial;
 	pVm->bSyntaxCheck = bSavedSyntax;
 	pVm->bUnitDecl = 0;
 	PH7_VmUnitDeclEnd(pVm,nUnitDeclMark,TRUE);
@@ -385,7 +409,7 @@ PH7_PRIVATE sxi32 PH7_VmParseCheck(ph7_context *pCtx,const char *zCode,sxu32 nCo
 		}
 	}
 	pVm->pByteContainer = pByteCode;
-	PH7_VmAnonTplUnitEnd(pVm,(void *)&aByteCode);
+	PH7_VmAnonTplUnitEnd(pVm,(void *)&aByteCode,nUnitSerial);
 	PH7_VmCallSiteReleaseChunk(pVm,&aByteCode);
 	PH7_VmReleaseChunkArgMaps(pVm,&aByteCode);
 	SySetRelease(&aByteCode);

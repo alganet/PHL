@@ -869,6 +869,7 @@ static sxi32 GenStateCompileMatchSubExpr(ph7_gen_state *pGen,
 	SySet *pInstrContainer;
 	SyToken *pTmpIn,*pTmpEnd;
 	GenBlock *pArmBlock;
+	sxu32 nTplMark = SySetUsed(&pGen->pVm->aAnonTpl);
 	sxi32 rc;
 	pTmpIn  = pGen->pIn;
 	pTmpEnd = pGen->pEnd;
@@ -895,6 +896,9 @@ static sxi32 GenStateCompileMatchSubExpr(ph7_gen_state *pGen,
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,0,0,0,0);
 	GenStateLeaveBlock(&(*pGen),0);
 	PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
+	/* pOut is copied into the match record: what it declares lives with the
+	 * container the match is in */
+	PH7_VmAnonTplRehome(pGen->pVm,nTplMark,(void *)pOut,(void *)pInstrContainer);
 	pGen->pIn  = pTmpIn;
 	pGen->pEnd = pTmpEnd;
 	if( rc == SXERR_ABORT ){
