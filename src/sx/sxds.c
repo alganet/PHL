@@ -218,7 +218,7 @@ struct SyHashEntry_Pr
 	SyHashEntry_Pr *pNext,*pPrev; /* Next and previous entry in the list */
 	SyHashEntry_Pr *pNextCollide; /* Collision chain, forward only (see above) */
 };
-#define INVALID_HASH(H) ((H)->apBucket == 0)
+#define INVALID_HASH(H) ((H)->pAllocator == 0)
 /*
  * Initialize a hash table whose expected population is KNOWN.
  *
@@ -239,10 +239,17 @@ struct SyHashEntry_Pr
  *
  * nBucket is rounded UP to a power of two (the bucket index is `nHash &
  * (nBucketSize - 1)`, so it must be one) and floored at 2.
+ *
+ * The bucket array itself is allocated by the FIRST insert, not here. Most
+ * tables the engine initializes stay empty for their whole life -- a class has
+ * four (methods, properties, constants, subclasses) and an anonymous class with
+ * no members filled none of them, yet paid 4 x 128 bytes of zeroed buckets for
+ * each one, ~half of what php spends on the whole class. Every lookup already
+ * answers "not found" from nEntry before it reads a bucket, so an empty table
+ * needs none.
  */
 PH7_PRIVATE sxi32 SyHashInitSized(SyHash *pHash,SyMemBackend *pAllocator,ProcHash xHash,ProcCmp xCmp,sxu32 nBucket)
 {
-	SyHashEntry_Pr **apNew;
 	sxu32 nSize;
 #if defined(UNTRUST)
 	if( pHash == 0 ){
@@ -253,18 +260,12 @@ PH7_PRIVATE sxi32 SyHashInitSized(SyHash *pHash,SyMemBackend *pAllocator,ProcHas
 	while( nSize < nBucket ){
 		nSize <<= 1;
 	}
-	/* Allocate a new table */
-	apNew = (SyHashEntry_Pr **)SyMemBackendAlloc(&(*pAllocator),sizeof(SyHashEntry_Pr *) * nSize);
-	if( apNew == 0 ){
-		return SXERR_MEM;
-	}
-	SyZero((void *)apNew,sizeof(SyHashEntry_Pr *) * nSize);
 	pHash->pAllocator = &(*pAllocator);
 	pHash->xHash = xHash ? xHash : SyBinHash;
 	pHash->xCmp = xCmp ? xCmp : SyMemcmp;
 	pHash->pCurrent = pHash->pList = pHash->pLast = 0;
 	pHash->nEntry = 0;
-	pHash->apBucket = apNew;
+	pHash->apBucket = 0;      /* allocated by the first insert */
 	pHash->nBucketSize = nSize;
 	return SXRET_OK;
 }
@@ -437,6 +438,9 @@ static SyHashEntry_Pr * HashGetEntryHashed(SyHash *pHash,const void *pKey,sxu32 
 {
 	SyHashEntry_Pr *pEntry;
 
+	if( pHash->apBucket == 0 ){
+		return 0;   /* nothing was ever inserted: no buckets yet */
+	}
 	pEntry = pHash->apBucket[nHash & (pHash->nBucketSize - 1)];
 	for(;;){
 		if( pEntry == 0 ){
@@ -757,7 +761,18 @@ static sxi32 SyHashInsertCore(SyHash *pHash,const void *pKey,sxu32 nKeyLen,void 
 		return SXERR_CORRUPT;
 	}
 #endif
-	if( pHash->nEntry >= pHash->nBucketSize * SXHASH_FILL_FACTOR ){
+	if( pHash->apBucket == 0 ){
+		/* The first insert: the buckets SyHashInitSized sized but did not take */
+		if( pHash->nBucketSize < 2 ){
+			pHash->nBucketSize = SXHASH_BUCKET_SIZE;
+		}
+		pHash->apBucket = (SyHashEntry_Pr **)SyMemBackendAlloc(pHash->pAllocator,
+			sizeof(SyHashEntry_Pr *) * pHash->nBucketSize);
+		if( pHash->apBucket == 0 ){
+			return SXERR_MEM;
+		}
+		SyZero((void *)pHash->apBucket,sizeof(SyHashEntry_Pr *) * pHash->nBucketSize);
+	}else if( pHash->nEntry >= pHash->nBucketSize * SXHASH_FILL_FACTOR ){
 		rc = HashGrowTable(&(*pHash));
 		if( rc != SXRET_OK ){
 			return rc;

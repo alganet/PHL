@@ -10352,6 +10352,7 @@ static void GenStateAnonClassName(ph7_gen_state *pGen,SyToken *pKw,SyBlob *pOut)
 PH7_PRIVATE sxi32 PH7_CompileAnnonClass(ph7_gen_state *pGen,sxi32 iCompileFlag)
 {
 	SyString sName;
+	char *zOwnedName = 0;  /* the synthesized name, when this call made it */
 	SyToken *pArgStart,*pArgEnd;
 	SyToken *pTokKw;
 	SyToken *pAttrKey;
@@ -10384,9 +10385,11 @@ PH7_PRIVATE sxi32 PH7_CompileAnnonClass(ph7_gen_state *pGen,sxi32 iCompileFlag)
 		pGen->pVm->sDeferAnonName.nByte = 0;
 	}else{
 		/* Synthesize php's name. It carries a NUL and a path, so it does not fit a
-		 * stack buffer and cannot be built with the `%s` formatter; and it has to
-		 * outlive this function (the site's OP_NEW loads it as a literal), so it is
-		 * duplicated into the VM allocator exactly as the deferred path's copy is. */
+		 * stack buffer and cannot be built with the `%s` formatter. It is needed
+		 * only while this expression compiles: the class, a deferred record, the
+		 * site's literal and its argument map each take their own copy, so it is
+		 * freed once the last of them has (every compile of a `new class` mints a
+		 * new class, and this copy was ~170 bytes more of each). */
 		SyBlob sAnon;
 		char *zDup;
 		SyBlobInit(&sAnon,&pGen->pVm->sAllocator);
@@ -10399,6 +10402,7 @@ PH7_PRIVATE sxi32 PH7_CompileAnnonClass(ph7_gen_state *pGen,sxi32 iCompileFlag)
 			return SXERR_ABORT;
 		}
 		SyStringInitFromBuf(&sName,zDup,nLen);
+		zOwnedName = zDup;
 	}
 	/* Compile + install the class body; capture the constructor '(args)' range.
 	 * On entry pGen->pIn sits on the 'class' keyword and pGen->pEnd bounds the
@@ -10711,6 +10715,11 @@ PH7_PRIVATE sxi32 PH7_CompileAnnonClass(ph7_gen_state *pGen,sxi32 iCompileFlag)
 		}
 	}
 	SySetRelease(&aArgName);
+	if( zOwnedName ){
+		SyMemBackendFree(&pGen->pVm->sAllocator,zOwnedName);
+		zOwnedName = 0;
+		SyStringInitFromBuf(&sName,0,0);
+	}
 	/* Instantiate: pops the name + nArg arguments, runs __construct. iP2 is the
 	 * spread flag the effective-argument-map builder keys on. */
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_NEW,nArg,hasSpread ? 1 : 0,
