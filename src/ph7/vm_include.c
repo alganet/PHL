@@ -308,6 +308,9 @@ PH7_PRIVATE sxi32 VmEvalChunk(
 Cleanup:
 	/* Cleanup the mess left behind */
 	pVm->pByteContainer = pByteCode;
+	/* The unit's own anonymous-function templates cannot run any more: each goes
+	 * now, or with its last copy */
+	PH7_VmAnonTplUnitEnd(pVm,(void *)&aByteCode);
 	/* Hand back the call-site cache records this chunk's OP_CALLs claimed, BEFORE the
 	 * instructions holding their indices disappear. */
 	PH7_VmCallSiteReleaseChunk(pVm,&aByteCode);
@@ -382,6 +385,7 @@ PH7_PRIVATE sxi32 PH7_VmParseCheck(ph7_context *pCtx,const char *zCode,sxu32 nCo
 		}
 	}
 	pVm->pByteContainer = pByteCode;
+	PH7_VmAnonTplUnitEnd(pVm,(void *)&aByteCode);
 	PH7_VmCallSiteReleaseChunk(pVm,&aByteCode);
 	PH7_VmReleaseChunkArgMaps(pVm,&aByteCode);
 	SySetRelease(&aByteCode);

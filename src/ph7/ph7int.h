@@ -2583,6 +2583,15 @@ struct ph7_vm_func
 	                      * registered in pVm->hHostFunction: it hangs off this method alone and
 	                      * is reachable only through the method, never as a global name. */
 	ph7_vm_func *pNextName; /* Next VM function with the same name as this one */
+	/* An anonymous function's DECLARATION (the template OP_LOAD_CLOSURE names) and
+	 * the per-instantiation copies made of it, which share its arguments, bytecode
+	 * and attributes by struct copy. A unit compiled again (each eval() of new code,
+	 * each include) declares new templates; the ones its own top-level code makes
+	 * are given back when the unit ends, once no copy is left (PH7_VmAnonTplUnitEnd). */
+	ph7_vm_func *pTemplate; /* A copy: the template it shares parts with, held */
+	sxu32 nTplCopies;    /* A template: its live copies */
+	void *pDeclChunk;    /* A template: the bytecode container its OP_LOAD_CLOSURE is in */
+	sxu8 bTplOrphan;     /* A template whose declaring code is gone: freed with its last copy */
 };
 /* Forward reference */
 typedef struct ph7_builtin_constant ph7_builtin_constant;
@@ -5455,6 +5464,9 @@ struct ph7_vm
 	                            * happens in the middle of a dispatch that is still about to
 	                            * look the function up. See PH7_VmPurgeDeadClosures. */
 	sxu8 bClosurePurge;        /* ...and whether that list has anything on it */
+	SySet aAnonTpl;            /* Anonymous-function templates whose declaring container is
+	                            * still alive (ph7_vm_func *): a unit's end and a template's
+	                            * free orphan the ones declared in them (PH7_VmAnonTplUnitEnd) */
 	sxu32 nGcThreshold;        /* Buffered roots that trigger a collection; adaptive (vm_gc.c) */
 	sxu32 nGcRuns;             /* Collections run, for gc_status() */
 	sxu32 nGcCollected;        /* Containers freed by them, for gc_status() */
@@ -7461,6 +7473,8 @@ PH7_PRIVATE VmInstr * PH7_VmPeekInstr(ph7_vm *pVm);
 PH7_PRIVATE VmInstr * PH7_VmPeekNextInstr(ph7_vm *pVm);
 PH7_PRIVATE VmInstr *PH7_VmGetInstr(ph7_vm *pVm,sxu32 nIndex);
 PH7_PRIVATE SySet * PH7_VmGetByteCodeContainer(ph7_vm *pVm);
+PH7_PRIVATE void PH7_VmAnonTplDeclared(ph7_vm *pVm,ph7_vm_func *pFunc);
+PH7_PRIVATE void PH7_VmAnonTplUnitEnd(ph7_vm *pVm,void *pChunk);
 PH7_PRIVATE sxi32 PH7_VmSetByteCodeContainer(ph7_vm *pVm,SySet *pContainer);
 PH7_PRIVATE sxi32 PH7_VmEmitInstr(ph7_vm *pVm,sxi32 iOp,sxi32 iP1,sxu32 iP2,void *p3,sxu32 *pIndex);
 PH7_PRIVATE sxu32 PH7_VmRandomNum(ph7_vm *pVm);

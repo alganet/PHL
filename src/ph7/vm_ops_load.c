@@ -1455,7 +1455,13 @@ PH7_PRIVATE VmOpRc VmExecOpLoadClosure(ph7_vm *pVm,VmExecState *pState,VmInstr *
 	/* ...and so is one that declares `static` variables: each Closure object counts
 	 * its own (two closures one factory returned do not share a counter), which only
 	 * a per-instance copy can hold. */
-	if( (pFunc->iFlags & VM_FUNC_CLOSURE) || pLoadScope || SySetUsed(&pFunc->aStatic) > 0 ){
+	/* ...and so is EVERY anonymous function now, a plain lambda included: the
+	 * Closure object names a copy of its own, so the declaration it came from is
+	 * held only by copies and by the code declaring it, and can be given back
+	 * when both are gone (a unit compiled again keeps no template it no longer
+	 * needs: PH7_VmAnonTplUnitEnd). */
+	(void)pLoadScope;
+	{
 		ph7_vm_func_closure_env *aEnv,*pEnv,sEnv;
 		ph7_vm_func *pClosure;
 		char *zName;
@@ -1478,6 +1484,10 @@ PH7_PRIVATE VmOpRc VmExecOpLoadClosure(ph7_vm *pVm,VmExecState *pState,VmInstr *
 		/* Perform a structure assignment on read-only items */
 		pClosure->aArgs = pFunc->aArgs;
 		pClosure->aByteCode = pFunc->aByteCode;
+		/* the parts shared by struct copy are the template's: it stays while
+		 * this copy does */
+		pClosure->pTemplate = pFunc->pTemplate ? pFunc->pTemplate : pFunc;
+		pClosure->pTemplate->nTplCopies++;
 		/* Every closure an instantiation makes has statics of its OWN (php: two
 		 * closures one factory returned count separately): the records are copied
 		 * with their slot unset, so the first call into this copy initializes it.

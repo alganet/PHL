@@ -4550,6 +4550,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 #endif
 	PH7_GcInit(&(*pVm));
 	SySetInit(&pVm->aDeadClosure,&pVm->sAllocator,sizeof(ph7_vm_func *));
+	SySetInit(&pVm->aAnonTpl,&pVm->sAllocator,sizeof(ph7_vm_func *));
 	/* php CLI diagnostic-stream defaults: display_errors off (program stdout stays
 	 * clean), log_errors on (the log copy goes to stderr). -d/-c and ini_set()
 	 * override these; bErrReport is the separate master gate installed by the CLI. */
@@ -5820,6 +5821,119 @@ static void VmResetFuncStatics(ph7_vm_func *pFunc)
 	}
 }
 /*
+ * Anonymous-function templates. A unit compiled again -- each eval() of new
+ * code, each include -- declares templates of its own, and nothing gave them
+ * back: ~1.7 KB per closure per compile, where php keeps a few hundred bytes.
+ * A template is needed while the code that declares it can still run it (its
+ * OP_LOAD_CLOSURE) and while a copy made of it lives (copies share its
+ * arguments, bytecode and attributes). The unit's end orphans the templates its
+ * own top-level code declared; freeing a template orphans those its body
+ * declared; an orphan goes with its last copy. A template declared inside a
+ * function or a method stays with it: that code can still run.
+ */
+static void VmAnonTplFree(ph7_vm *pVm,ph7_vm_func *pTpl);
+static void VmAnonTplOrphanIn(ph7_vm *pVm,void *pChunk)
+{
+	sxu32 n = SySetUsed(&pVm->aAnonTpl);
+	while( n > 0 ){
+		ph7_vm_func **ap = (ph7_vm_func **)SySetBasePtr(&pVm->aAnonTpl);
+		ph7_vm_func *pTpl;
+		n--;
+		if( n >= SySetUsed(&pVm->aAnonTpl) || ap[n]->pDeclChunk != pChunk ){
+			continue;
+		}
+		pTpl = ap[n];
+		/* out of the list: the last entry takes its place */
+		ap[n] = ap[SySetUsed(&pVm->aAnonTpl) - 1];
+		(void)SySetPop(&pVm->aAnonTpl);
+		pTpl->bTplOrphan = 1;
+		if( pTpl->nTplCopies == 0 ){
+			VmAnonTplFree(&(*pVm),pTpl);   /* (may orphan more, and shrink the list) */
+			n = SySetUsed(&pVm->aAnonTpl);
+		}
+	}
+}
+/* Release one compiled chunk a template owns. */
+static void VmAnonTplReleaseChunk(ph7_vm *pVm,SySet *pChunk)
+{
+	PH7_VmCallSiteReleaseChunk(&(*pVm),pChunk);
+	PH7_VmReleaseChunkArgMaps(&(*pVm),pChunk);
+	SySetRelease(pChunk);
+}
+static void VmAnonTplFree(ph7_vm *pVm,ph7_vm_func *pTpl)
+{
+	ph7_vm_func_arg *aArg;
+	ph7_vm_func_static_var *aStatic;
+	sxu32 k;
+	if( pVm->bInReset ){
+		return;
+	}
+	if( (pTpl->iFlags & VM_FUNC_CLOSURE) == 0 ){
+		/* a plain lambda is also in the function table, under its [lambda_N]
+		 * name; one that is not the entry there (an overload chain) is left
+		 * for the VM's teardown rather than guessed at */
+		SyHashEntry *pEntry = SyHashGet(&pVm->hFunction,(const void *)SyStringData(&pTpl->sName),
+			SyStringLength(&pTpl->sName));
+		if( pEntry ){
+			if( pEntry->pUserData != (void *)pTpl || pTpl->pNextName ){
+				return;
+			}
+			SyHashDeleteEntry(&pVm->hFunction,(const void *)SyStringData(&pTpl->sName),
+				SyStringLength(&pTpl->sName),0);
+			pVm->nCallableGen++;   /* (a call site may hold the entry just deleted) */
+		}
+	}
+	/* the templates its own body declares cannot run any more either */
+	VmAnonTplOrphanIn(&(*pVm),(void *)&pTpl->aByteCode);
+	VmAnonTplReleaseChunk(&(*pVm),&pTpl->aByteCode);
+	aArg = (ph7_vm_func_arg *)SySetBasePtr(&pTpl->aArgs);
+	for( k = 0 ; k < SySetUsed(&pTpl->aArgs) ; ++k ){
+		VmAnonTplReleaseChunk(&(*pVm),&aArg[k].aByteCode);
+		if( SyStringData(&aArg[k].sName) ){
+			SyMemBackendFree(&pVm->sAllocator,(void *)SyStringData(&aArg[k].sName));
+		}
+	}
+	SySetRelease(&pTpl->aArgs);
+	aStatic = (ph7_vm_func_static_var *)SySetBasePtr(&pTpl->aStatic);
+	for( k = 0 ; k < SySetUsed(&pTpl->aStatic) ; ++k ){
+		VmAnonTplReleaseChunk(&(*pVm),&aStatic[k].aByteCode);
+	}
+	SySetRelease(&pTpl->aStatic);
+	SySetRelease(&pTpl->aClosureEnv);
+	if( SyStringData(&pTpl->sName) ){
+		SyMemBackendFree(&pVm->sAllocator,(void *)SyStringData(&pTpl->sName));
+	}
+	SyMemBackendPoolFree(&pVm->sAllocator,pTpl);
+}
+/* A copy made of pTpl is gone. */
+static void VmAnonTplCopyGone(ph7_vm *pVm,ph7_vm_func *pTpl)
+{
+	if( pTpl->nTplCopies > 0 ){
+		pTpl->nTplCopies--;
+	}
+	if( pTpl->nTplCopies == 0 && pTpl->bTplOrphan ){
+		VmAnonTplFree(&(*pVm),pTpl);
+	}
+}
+/* The compiler declared an anonymous function: remember where its code lives. */
+PH7_PRIVATE void PH7_VmAnonTplDeclared(ph7_vm *pVm,ph7_vm_func *pFunc)
+{
+	if( pFunc->pDeclChunk ){
+		return;
+	}
+	pFunc->pDeclChunk = (void *)PH7_VmGetByteCodeContainer(&(*pVm));
+	if( SySetPut(&pVm->aAnonTpl,(const void *)&pFunc) != SXRET_OK ){
+		pFunc->pDeclChunk = 0;
+	}
+}
+/* A unit's top-level code is gone (VmEvalChunk's chunk, about to be freed). */
+PH7_PRIVATE void PH7_VmAnonTplUnitEnd(ph7_vm *pVm,void *pChunk)
+{
+	if( SySetUsed(&pVm->aAnonTpl) > 0 ){
+		VmAnonTplOrphanIn(&(*pVm),pChunk);
+	}
+}
+/*
  * Tear down one run-time closure's per-instantiation ph7_vm_func: release its own
  * statics, release its captured-by-value environment, then free
  * the name buffer and the structure. The caller owns unlinking the hFunction row.
@@ -5854,7 +5968,13 @@ static void VmFreeRuntimeClosure(ph7_vm *pVm,ph7_vm_func *pFunc)
 	if( zName ){
 		SyMemBackendFree(&pVm->sAllocator,(void *)zName);
 	}
-	SyMemBackendPoolFree(&pVm->sAllocator,pFunc);
+	{
+		ph7_vm_func *pTpl = pFunc->pTemplate;
+		SyMemBackendPoolFree(&pVm->sAllocator,pFunc);
+		if( pTpl ){
+			VmAnonTplCopyGone(&(*pVm),pTpl);
+		}
+	}
 }
 /*
  * The run-time closure this name belongs to, or NULL when the name is anything
@@ -5996,6 +6116,16 @@ PH7_PRIVATE ph7_vm_func * PH7_VmClosureDupForClone(ph7_vm *pVm,ph7_class_instanc
 	pDup->bQueued = 0;
 	pDup->nObjHandle = 0;
 	pDup->pNextName = 0;
+	/* ...and so does the template behind them, which this copy holds too */
+	pDup->nTplCopies = 0;
+	pDup->bTplOrphan = 0;
+	pDup->pDeclChunk = 0;
+	if( pDup->pTemplate == 0 && pSrc->pDeclChunk != 0 ){
+		pDup->pTemplate = pSrc;    /* (a template itself: the copy holds it) */
+	}
+	if( pDup->pTemplate ){
+		pDup->pTemplate->nTplCopies++;
+	}
 	SyStringInitFromBuf(&pDup->sName,zName,mLen);
 	SySetInit(&pDup->aClosureEnv,&pVm->sAllocator,sizeof(ph7_vm_func_closure_env));
 	aEnv = (ph7_vm_func_closure_env *)SySetBasePtr(&pSrc->aClosureEnv);
@@ -6448,6 +6578,7 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 	/* (1b) The pending-free list names functions the wholesale teardown below is
 	 * about to free anyway; forget it rather than leave rows pointing at them. */
 	SySetReset(&pVm->aDeadClosure);
+	SySetReset(&pVm->aAnonTpl);
 	pVm->bClosurePurge = 0;
 	/* (2) Free run-time closures and reset every function/method static sentinel
 	 * in a single pass over hFunction. User-defined constants are treated like
@@ -6805,6 +6936,7 @@ PH7_PRIVATE sxi32 PH7_VmRelease(ph7_vm *pVm)
 	 * iterators: the DIR lives outside the backend. */
 	PH7_SplDirVmRelease(pVm);
 	SySetRelease(&pVm->aDeadClosure);
+	SySetRelease(&pVm->aAnonTpl);
 	PH7_GcRelease(pVm);
 	/* Release the private memory subsystem */
 	SyMemBackendRelease(&pVm->sAllocator);

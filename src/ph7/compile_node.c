@@ -203,6 +203,9 @@ PH7_PRIVATE sxi32 PH7_CompileAnnonFunc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	 * last token */
 	pGen->nExprLine = pGen->pEnd[-1].nLine;
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOAD_CLOSURE,0,0,pAnnonFunc,0);
+	if( pAnnonFunc ){
+		PH7_VmAnonTplDeclared(pGen->pVm,pAnnonFunc);
+	}
 	/* Node successfully compiled */
 	return SXRET_OK;
 }
@@ -835,6 +838,9 @@ PH7_PRIVATE sxi32 PH7_CompileArrowFunc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	}
 	/* Emit the load-closure instruction */
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOAD_CLOSURE,0,0,pFunc,0);
+	if( pFunc ){
+		PH7_VmAnonTplDeclared(pGen->pVm,pFunc);
+	}
 	return SXRET_OK;
 }
 /*
