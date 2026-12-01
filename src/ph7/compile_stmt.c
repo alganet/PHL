@@ -3069,8 +3069,19 @@ static sxi32 GenStateForeachTempName(ph7_gen_state *pGen,const char *zTag,SyStri
 	char zTmp[128];
 	sxu32 nLen;
 	char *zDup;
-	nLen = (sxu32)SyBufferFormat(zTmp,sizeof(zTmp),"[__foreach_%s_%d__]",zTag,iForeachTargetCnt++);
-	zDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,zTmp,nLen);
+	if( SySetUsed(&pGen->pVm->aListSrcFree) > 0 ){
+		/* a hidden name no live code uses any more (its unit was released) */
+		zDup = *(char **)SySetPeek(&pGen->pVm->aListSrcFree);
+		(void)SySetPop(&pGen->pVm->aListSrcFree);
+		SyStringInitFromBuf(pOut,zDup,SyStrlen(zDup));
+		return SXRET_OK;
+	}else{
+		SyString sName;
+		nLen = (sxu32)SyBufferFormat(zTmp,sizeof(zTmp),"[__foreach_%s_%d__]",zTag,iForeachTargetCnt++);
+		SyStringInitFromBuf(&sName,zTmp,nLen);
+		/* interned: a frame keys the variable under these bytes */
+		zDup = (char *)PH7_GenInternVarName(&(*pGen),&sName);
+	}
 	if( zDup == 0 ){
 		return SXERR_ABORT;
 	}
@@ -3505,17 +3516,10 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 		/* foreach ($arr as list($a, $b)) — list unpacking.
 		 * Save the list() token range; we'll compile it after FOREACH_STEP.
 		 */
-		static int iForeachListCnt = 0;
-		char zTmp[128];
-		sxu32 nLen;
-		char *zDup;
-		nLen = (sxu32)SyBufferFormat(zTmp,sizeof(zTmp),"[__foreach_list_%d__]",iForeachListCnt++);
-		zDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,zTmp,nLen);
-		if( zDup == 0 ){
+		if( GenStateForeachTempName(&(*pGen),"list",&pInfo->sValue) != SXRET_OK ){
 			PH7_GenCompileError(&(*pGen),E_ERROR,nLine,"Fatal, PH7 engine is running out of memory");
 			return SXERR_ABORT;
 		}
-		SyStringInitFromBuf(&pInfo->sValue,zDup,nLen);
 		/* Save list() token boundaries */
 		pListStart = pGen->pIn;
 		/* Advance past list(...) — validate parentheses */
@@ -3547,17 +3551,10 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 		 * refuses it. Save the [...] token range; we'll compile it after
 		 * FOREACH_STEP.
 		 */
-		static int iForeachShortListCnt = 0;
-		char zTmp[128];
-		sxu32 nLen;
-		char *zDup;
-		nLen = (sxu32)SyBufferFormat(zTmp,sizeof(zTmp),"[__foreach_slist_%d__]",iForeachShortListCnt++);
-		zDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,zTmp,nLen);
-		if( zDup == 0 ){
+		if( GenStateForeachTempName(&(*pGen),"slist",&pInfo->sValue) != SXRET_OK ){
 			PH7_GenCompileError(&(*pGen),E_ERROR,nLine,"Fatal, PH7 engine is running out of memory");
 			return SXERR_ABORT;
 		}
-		SyStringInitFromBuf(&pInfo->sValue,zDup,nLen);
 		/* Save [...] token boundaries */
 		pListStart = pGen->pIn;
 		/* Advance past [...] */
@@ -3602,8 +3599,8 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 		pInfo->iFlags |= PH7_4EACH_STEP_REF;
 	}
 	if( (pInfo->iFlags & PH7_4EACH_STEP_REF) && pSrcName ){
-		char *zSrc = SyMemBackendStrDup(&pGen->pVm->sAllocator,
-			SyStringData(&pSrcName->sData),SyStringLength(&pSrcName->sData));
+		/* the interned spelling (a frame may key the variable under it) */
+		char *zSrc = (char *)PH7_GenInternVarName(&(*pGen),&pSrcName->sData);
 		if( zSrc ){
 			SyStringInitFromBuf(&pInfo->sSrc,zSrc,SyStringLength(&pSrcName->sData));
 			pInfo->iFlags |= PH7_4EACH_STEP_VARSRC;

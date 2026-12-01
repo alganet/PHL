@@ -1126,8 +1126,30 @@ static void VmReleaseChunkRecords(ph7_vm *pVm,SySet *pByteCode,int nDepth)
 	}
 	for( k = 0 ; !bKeepInfo && k < nInfo ; ++k ){
 		ph7_foreach_info *pInfo = (ph7_foreach_info *)aInfo[k];
+		SyString *apName[2];
+		int j;
 		if( SySetUsed(&pInfo->aStep) > 0 ){
 			continue;
+		}
+		/* a hidden temporary's name (a complex `as` target's) is free for the
+		 * next compile to take, as a destructuring source's is */
+		apName[0] = &pInfo->sKey;
+		apName[1] = &pInfo->sValue;
+		for( j = 0 ; j < 2 ; ++j ){
+			const char *zN = apName[j]->zString;
+			if( zN && apName[j]->nByte > sizeof("[__") - 1
+			 && SyMemcmp(zN,"[__",sizeof("[__") - 1) == 0 ){
+				char **azFree = (char **)SySetBasePtr(&pVm->aListSrcFree);
+				sxu32 m;
+				for( m = 0 ; m < SySetUsed(&pVm->aListSrcFree) ; ++m ){
+					if( azFree[m] == zN ){
+						break;
+					}
+				}
+				if( m >= SySetUsed(&pVm->aListSrcFree) ){
+					SySetPut(&pVm->aListSrcFree,(const void *)&zN);
+				}
+			}
 		}
 		SySetRelease(&pInfo->aStep);
 		SyMemBackendFree(&pVm->sAllocator,pInfo);
