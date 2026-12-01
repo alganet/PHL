@@ -5025,6 +5025,137 @@ static int FnmatchFlags(SyMemBackend *pAlloc,const char *zPattern,const char *zS
 	SyBlobRelease(&sStr);
 	return rc;
 }
+#ifdef __WINNT__
+/*
+ * php's Windows build matches with its own BSD fnmatch, whose rules -- derived
+ * here from php.exe's answers, not copied -- are not glibc's:
+ *  - no `[:class:]` names, and a `]` straight after `[` (or `[!`, `[^`) closes
+ *    an EMPTY set rather than standing for itself; an unterminated `[` never
+ *    matches;
+ *  - a `\` at the end of the pattern is a literal backslash;
+ *  - FNM_PERIOD guards a leading `.` against `*` and `?` but not against `[`;
+ *  - FNM_PATHNAME keeps `*`, `?` and `[` off a `/`, and a `*` that ends the
+ *    pattern then refuses a string with one left in it;
+ *  - FNM_CASEFOLD folds ASCII letters only.
+ */
+static int PhlWinFnmFold(int c,int iFlags)
+{
+	return (iFlags & PHL_FNM_CASEFOLD) && c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c;
+}
+static int PhlWinFnmLeadingDot(const char *z,const char *zStart,int iFlags)
+{
+	return z[0] == '.' && (iFlags & PHL_FNM_PERIOD)
+		&& (z == zStart || ((iFlags & PHL_FNM_PATHNAME) && z[-1] == '/'));
+}
+/* One bracket set against c: the pattern past its `]`, or 0 when it does not
+ * match (or never closes). */
+static const char * PhlWinFnmSet(const char *zP,int c,int iFlags)
+{
+	int bNeg = 0,bOk = 0,cLo,cHi;
+	if( zP[0] == '!' || zP[0] == '^' ){
+		bNeg = 1;
+		zP++;
+	}
+	c = PhlWinFnmFold(c,iFlags);
+	while( (cLo = (unsigned char)*zP++) != ']' ){
+		if( cLo == '\\' && !(iFlags & PHL_FNM_NOESCAPE) ){
+			cLo = (unsigned char)*zP++;
+		}
+		if( cLo == 0 ){
+			return 0;
+		}
+		cLo = PhlWinFnmFold(cLo,iFlags);
+		if( zP[0] == '-' && (cHi = (unsigned char)zP[1]) != 0 && cHi != ']' ){
+			zP += 2;
+			if( cHi == '\\' && !(iFlags & PHL_FNM_NOESCAPE) ){
+				cHi = (unsigned char)*zP++;
+			}
+			if( cHi == 0 ){
+				return 0;
+			}
+			cHi = PhlWinFnmFold(cHi,iFlags);
+			if( cLo <= c && c <= cHi ){
+				bOk = 1;
+			}
+		}else if( cLo == c ){
+			bOk = 1;
+		}
+	}
+	return bOk == bNeg ? 0 : zP;
+}
+static int PhlWinFnmatch(const char *zP,const char *z,const char *zStart,int iFlags,int iDepth)
+{
+	int c;
+	if( iDepth > 10000 ){
+		return 0;
+	}
+	for(;;){
+		c = (unsigned char)*zP++;
+		switch( c ){
+		case 0:
+			return z[0] == 0;
+		case '?':
+			if( z[0] == 0 || (z[0] == '/' && (iFlags & PHL_FNM_PATHNAME))
+			 || PhlWinFnmLeadingDot(z,zStart,iFlags) ){
+				return 0;
+			}
+			z++;
+			break;
+		case '*':
+			while( zP[0] == '*' ){
+				zP++;
+			}
+			if( PhlWinFnmLeadingDot(z,zStart,iFlags) ){
+				return 0;
+			}
+			if( zP[0] == 0 ){
+				return (iFlags & PHL_FNM_PATHNAME) ? strchr(z,'/') == 0 : 1;
+			}
+			if( zP[0] == '/' && (iFlags & PHL_FNM_PATHNAME) ){
+				z = strchr(z,'/');
+				if( z == 0 ){
+					return 0;
+				}
+				break;
+			}
+			for( ; z[0] ; z++ ){
+				if( PhlWinFnmatch(zP,z,zStart,iFlags & ~PHL_FNM_PERIOD,iDepth + 1) ){
+					return 1;
+				}
+				if( z[0] == '/' && (iFlags & PHL_FNM_PATHNAME) ){
+					break;
+				}
+			}
+			return 0;
+		case '[':
+			if( z[0] == 0 || (z[0] == '/' && (iFlags & PHL_FNM_PATHNAME)) ){
+				return 0;
+			}
+			zP = PhlWinFnmSet(zP,(unsigned char)z[0],iFlags);
+			if( zP == 0 ){
+				return 0;
+			}
+			z++;
+			break;
+		case '\\':
+			if( !(iFlags & PHL_FNM_NOESCAPE) ){
+				c = (unsigned char)*zP++;
+				if( c == 0 ){
+					c = '\\';   /* a trailing escape is the backslash itself */
+					zP--;
+				}
+			}
+			/* FALLTHRU */
+		default:
+			if( PhlWinFnmFold(c,iFlags) != PhlWinFnmFold((unsigned char)z[0],iFlags) ){
+				return 0;
+			}
+			z++;
+			break;
+		}
+	}
+}
+#endif
 /*
  * bool fnmatch(string $pattern,string $string[,int $flags = 0 ])
  *  Match filename against a pattern.
@@ -5083,6 +5214,29 @@ static int PH7_builtin_fnmatch(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		iFlags = ph7_value_to_int(apArg[2]);
 	}
 	ph7_result_bool(pCtx,fnmatch(zPattern,zString,iFlags) == 0);
+	return PH7_OK;
+#endif
+#ifdef __WINNT__
+	/* php's body on Windows: the same two refusals at its MAXPATHLEN (2048
+	 * there), then its own BSD matcher with the flags as given */
+	SXUNUSED(iEsc);
+	SXUNUSED(noCase);
+	if( nString >= 2048 ){
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			"Filename exceeds the maximum allowed length of %d characters",2048);
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	if( nPattern >= 2048 ){
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			"Pattern exceeds the maximum allowed length of %d characters",2048);
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	if( nArg > 2 ){
+		iFlags = ph7_value_to_int(apArg[2]);
+	}
+	ph7_result_bool(pCtx,PhlWinFnmatch(zPattern,zString,zString,iFlags,0));
 	return PH7_OK;
 #endif
 	/* Extract the flags if avaialble */

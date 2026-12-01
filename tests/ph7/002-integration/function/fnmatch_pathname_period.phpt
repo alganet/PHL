@@ -4,7 +4,8 @@ SPDX-License-Identifier: BSD-3-Clause
 --TEST--
 fnmatch() honours FNM_PATHNAME and FNM_PERIOD
 --SKIPIF--
-<?php if (PHP_OS_FAMILY !== 'Linux' && function_exists('zend_version')) die("skip php matches with the platform fnmatch, which is glibc's only on Linux\n"); ?>
+<?php if (PHP_OS_FAMILY === 'Windows') die("skip php's Windows build has its own BSD matcher: fnmatch_windows_bsd_matcher.phpt\n");
+if (PHP_OS_FAMILY !== 'Linux' && function_exists('zend_version')) die("skip php matches with the platform fnmatch, which is glibc's only on Linux\n"); ?>
 --FILE--
 <?php
 // FNM_PATHNAME: a slash is matched only by a slash, never by `*`, `?` or a bracket.
